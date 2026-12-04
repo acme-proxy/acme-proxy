@@ -32,6 +32,16 @@ migrated configuration before restarting.
 
 ## [Unreleased]
 
+### Security
+
+- **rustls 0.23.47, for a further case of RUSTSEC-2026-0285
+  (GHSA-2mjx-qc3c-rqvc).** A TLS 1.3 server that accepts early data did not
+  check that the client's `EndOfEarlyData` ended its record, so a following
+  handshake message such as `Finished` could be accepted at the wrong encryption
+  level. The handshake transcript is still authenticated. The server never
+  enables early data, on its TLS listener or for `tls-alpn-01`, so it was not
+  exposed. A lockfile bump; nothing in the server changed.
+
 ## [0.7.0] — 2026-10-25
 
 ### Breaking
