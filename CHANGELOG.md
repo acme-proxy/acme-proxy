@@ -32,6 +32,29 @@ migrated configuration before restarting.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Templates render on MiniJinja 3**, which changes a few filters and
+  operators for anyone with their own `notify.template_dir`,
+  `admin.template_dir` or webhook `body`. Of the built-in templates only the
+  jobs page changes, whose job payload now prints with `tojson`'s new spacing.
+  What can differ in your own:
+  - `tojson` of a map or a list puts a space after `,` and `:`, as Jinja2 does:
+    `{"a": 1, "b": [1, 2]}`, not `{"a":1,"b":[1,2]}`. The JSON is just as
+    valid. A string's output is unchanged, so `{"text": {{ message | tojson }}}`
+    sends the same bytes.
+  - `round` rounds half to even: `2.5 | round` is `2.0`, not `3.0`.
+  - Division or modulo by zero is a render error, and `//` and `%` follow
+    Python on negative numbers.
+  - `title` no longer capitalises after an apostrophe (`Don't`, not `Don'T`).
+  - `-foo.bar` negates `foo.bar`.
+  - `min` and `max` compare strings case-insensitively.
+  - A macro or variable whose name starts with `_` is not exported by `import`.
+
+  The full list is MiniJinja's
+  [changelog](https://github.com/mitsuhiko/minijinja/blob/main/CHANGELOG.md)
+  for 3.0.0 to 3.1.0.
+
 ## [0.7.0] — 2026-10-25
 
 ### Breaking

@@ -505,16 +505,22 @@ impl NotifyEvent {
     /// The template rendering context: this event's own data, serialized.
     pub(crate) fn context(&self) -> minijinja::Value {
         match self {
-            Self::ProfileMounted(data) => minijinja::Value::from_serialize(data),
-            Self::AccountCreated(data) => minijinja::Value::from_serialize(data),
-            Self::AccountDeactivated(data) => minijinja::Value::from_serialize(data),
-            Self::CertificateIssued(data) => minijinja::Value::from_serialize(data),
-            Self::CertificateRevoked(data) => minijinja::Value::from_serialize(data),
-            Self::ChallengeFailed(data) => minijinja::Value::from_serialize(data),
-            Self::CertificatesExpiring(data) => minijinja::Value::from_serialize(data),
-            Self::AccountCertificatesExpiring(data) => minijinja::Value::from_serialize(data),
-            Self::AdminSignIn(data) => minijinja::Value::from_serialize(data),
-            Self::AdminCredentialChanged(data) => minijinja::Value::from_serialize(data),
+            Self::ProfileMounted(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::AccountCreated(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::AccountDeactivated(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::CertificateIssued(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::CertificateRevoked(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::ChallengeFailed(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::CertificatesExpiring(data) => {
+                minijinja::Value::from(minijinja::value::Serde(data))
+            }
+            Self::AccountCertificatesExpiring(data) => {
+                minijinja::Value::from(minijinja::value::Serde(data))
+            }
+            Self::AdminSignIn(data) => minijinja::Value::from(minijinja::value::Serde(data)),
+            Self::AdminCredentialChanged(data) => {
+                minijinja::Value::from(minijinja::value::Serde(data))
+            }
         }
     }
 

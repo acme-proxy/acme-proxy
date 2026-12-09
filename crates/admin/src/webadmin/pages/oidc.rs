@@ -279,7 +279,7 @@ pub async fn callback(
     let body = templates::render(
         &state.templates,
         "login_complete.html",
-        minijinja::Value::from_serialize(Value::Object(Map::new())),
+        minijinja::Value::from(minijinja::value::Serde(Value::Object(Map::new()))),
     )?;
     let mut response = (StatusCode::OK, body).into_response();
     for cookie in [signed_in.cookie, clearing_flow_cookie()] {

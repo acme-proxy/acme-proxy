@@ -4500,33 +4500,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#memo-map@0.3.4",
-      "author": "Armin Ronacher <armin.ronacher@active-4.com>",
-      "name": "memo-map",
-      "version": "0.3.4",
-      "description": "A crate implementing a synchronized map for memoization",
-      "scope": "required",
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "Apache-2.0"
-        }
-      ],
-      "purl": "pkg:cargo/memo-map@0.3.4",
-      "externalReferences": [
-        {
-          "type": "vcs",
-          "url": "https://github.com/mitsuhiko/memo-map"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#mime@0.3.18",
       "author": "Sean McArthur <sean@seanmonstar.com>",
       "name": "mime",
@@ -4558,16 +4531,16 @@
     },
     {
       "type": "library",
-      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#minijinja@2.24.0",
+      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#minijinja@3.1.0",
       "author": "Armin Ronacher <armin.ronacher@active-4.com>",
       "name": "minijinja",
-      "version": "2.24.0",
+      "version": "3.1.0",
       "description": "a powerful template engine for Rust with minimal dependencies",
       "scope": "required",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
+          "content": "509eeb2603a84eccabb4d75f6ec8ba23b46bbf441aaeb863d6b83a5887fd51e4"
         }
       ],
       "licenses": [
@@ -4575,7 +4548,7 @@
           "expression": "Apache-2.0"
         }
       ],
-      "purl": "pkg:cargo/minijinja@2.24.0",
+      "purl": "pkg:cargo/minijinja@3.1.0",
       "externalReferences": [
         {
           "type": "website",
@@ -10176,7 +10149,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#hyper@1.13.1",
         "registry+https://github.com/rust-lang/crates.io-index#ldap3@0.12.1",
         "registry+https://github.com/rust-lang/crates.io-index#lettre@0.11.26",
-        "registry+https://github.com/rust-lang/crates.io-index#minijinja@2.24.0",
+        "registry+https://github.com/rust-lang/crates.io-index#minijinja@3.1.0",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rustls@0.23.48",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
@@ -10201,7 +10174,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#config@0.15.27",
         "registry+https://github.com/rust-lang/crates.io-index#hex@0.4.3",
         "registry+https://github.com/rust-lang/crates.io-index#ipnet@2.12.3",
-        "registry+https://github.com/rust-lang/crates.io-index#minijinja@2.24.0",
+        "registry+https://github.com/rust-lang/crates.io-index#minijinja@3.1.0",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rustls-pki-types@1.16.0",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
@@ -10227,7 +10200,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#http-body-util@0.1.5",
         "registry+https://github.com/rust-lang/crates.io-index#hyper@1.13.1",
         "registry+https://github.com/rust-lang/crates.io-index#lettre@0.11.26",
-        "registry+https://github.com/rust-lang/crates.io-index#minijinja@2.24.0",
+        "registry+https://github.com/rust-lang/crates.io-index#minijinja@3.1.0",
         "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.26.0",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rustls@0.23.48",
@@ -11378,17 +11351,12 @@
       "ref": "registry+https://github.com/rust-lang/crates.io-index#memchr@2.8.4"
     },
     {
-      "ref": "registry+https://github.com/rust-lang/crates.io-index#memo-map@0.3.4"
-    },
-    {
       "ref": "registry+https://github.com/rust-lang/crates.io-index#mime@0.3.18"
     },
     {
-      "ref": "registry+https://github.com/rust-lang/crates.io-index#minijinja@2.24.0",
+      "ref": "registry+https://github.com/rust-lang/crates.io-index#minijinja@3.1.0",
       "dependsOn": [
-        "registry+https://github.com/rust-lang/crates.io-index#memo-map@0.3.4",
-        "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
-        "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157"
+        "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230"
       ]
     },
     {

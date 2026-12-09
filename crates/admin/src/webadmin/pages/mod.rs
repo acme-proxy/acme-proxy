@@ -267,7 +267,7 @@ pub(crate) fn respond(
     templates::render(
         &state.templates,
         name,
-        minijinja::Value::from_serialize(Value::Object(context)),
+        minijinja::Value::from(minijinja::value::Serde(Value::Object(context))),
     )
 }
 
@@ -281,7 +281,7 @@ pub(crate) fn respond_fragment(
     templates::render(
         &state.templates,
         fragment,
-        minijinja::Value::from_serialize(Value::Object(context)),
+        minijinja::Value::from(minijinja::value::Serde(Value::Object(context))),
     )
 }
 

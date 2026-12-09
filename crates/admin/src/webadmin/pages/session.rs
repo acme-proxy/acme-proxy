@@ -228,7 +228,7 @@ async fn confirm_enrolment(
     let body = templates::render(
         &state.templates,
         "mfa/enrolled.html",
-        minijinja::Value::from_serialize(Value::Object(context)),
+        minijinja::Value::from(minijinja::value::Serde(Value::Object(context))),
     )?;
 
     let mut response = (StatusCode::OK, body).into_response();
@@ -317,7 +317,7 @@ fn page_in_realm(
     templates::render(
         &state.templates,
         "login.html",
-        minijinja::Value::from_serialize(Value::Object(context)),
+        minijinja::Value::from(minijinja::value::Serde(Value::Object(context))),
     )
 }
 
@@ -383,6 +383,6 @@ fn render_challenge(
     templates::render(
         &state.templates,
         "mfa/challenge.html",
-        minijinja::Value::from_serialize(Value::Object(context)),
+        minijinja::Value::from(minijinja::value::Serde(Value::Object(context))),
     )
 }
