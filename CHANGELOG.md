@@ -41,6 +41,18 @@ migrated configuration before restarting.
   level. The handshake transcript is still authenticated. The server never
   enables early data, on its TLS listener or for `tls-alpn-01`, so it was not
   exposed. A lockfile bump; nothing in the server changed.
+- **lettre 0.11.26, for RUSTSEC-2026-0560 to RUSTSEC-2026-0565**: SMTP
+  command and STARTTLS response injection, mis-delivery to a quoted local part,
+  and panics and unbounded buffering a malicious mail server could trigger.
+- **sqlx 0.9.1, which brings libsqlite3-sys 0.40.0 for RUSTSEC-2026-0459
+  (CVE-2026-119375).** The bundled SQLite before 3.54.0 could return
+  uninitialized page-cache memory when opening a database whose `-wal` file has a
+  different page size. Only a database file a less trusted party could write is
+  a risk.
+- **url 2.5.9, for RUSTSEC-2026-0592**: `Url::origin()` on a nested `blob:` URL
+  recursed until the stack overflowed.
+
+These are lockfile bumps; nothing in the server changed.
 
 ## [0.7.0] — 2026-10-25
 
