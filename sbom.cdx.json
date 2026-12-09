@@ -5527,16 +5527,16 @@
     },
     {
       "type": "library",
-      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.25.2",
+      "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.26.0",
       "author": "Max Inden <mail@max-inden.de>",
       "name": "prometheus-client",
-      "version": "0.25.2",
+      "version": "0.26.0",
       "description": "Open Metrics client library allowing users to natively instrument applications.",
       "scope": "required",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "6d150ad7bf80e60f45769d18a0a8c01028ab8f56355f33ed7bfce3a31f82e696"
+          "content": "f021d42d29841d029b61b45a25a7ef94feaf1d744913e59665103333a56045b8"
         }
       ],
       "licenses": [
@@ -5544,7 +5544,7 @@
           "expression": "Apache-2.0 OR MIT"
         }
       ],
-      "purl": "pkg:cargo/prometheus-client@0.25.2",
+      "purl": "pkg:cargo/prometheus-client@0.26.0",
       "externalReferences": [
         {
           "type": "documentation",
@@ -10228,7 +10228,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#hyper@1.13.1",
         "registry+https://github.com/rust-lang/crates.io-index#lettre@0.11.26",
         "registry+https://github.com/rust-lang/crates.io-index#minijinja@2.24.0",
-        "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.25.2",
+        "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.26.0",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rustls@0.23.48",
         "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
@@ -11567,7 +11567,7 @@
       ]
     },
     {
-      "ref": "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.25.2",
+      "ref": "registry+https://github.com/rust-lang/crates.io-index#prometheus-client@0.26.0",
       "dependsOn": [
         "registry+https://github.com/rust-lang/crates.io-index#dtoa@1.0.11",
         "registry+https://github.com/rust-lang/crates.io-index#itoa@1.0.19",
