@@ -172,11 +172,9 @@ impl Rfc2136Updater {
     /// One TXT record, as the update messages want it.
     fn txt_record(&self, name: &str, value: &str) -> Result<Record, String> {
         let name = self.check_in_zone(name)?;
-        let mut record = Record::from_rdata(
-            name,
-            self.ttl,
-            RData::TXT(TXT::new(vec![value.to_string()])),
-        );
+        let txt = TXT::try_new(std::iter::once(value.as_bytes()))
+            .map_err(|e| format!("TXT value for {name} is not a valid character-string: {e}"))?;
+        let mut record = Record::from_rdata(name, self.ttl, RData::TXT(txt));
         record.dns_class = DNSClass::IN;
         Ok(record)
     }
@@ -920,7 +918,7 @@ mod tests {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let updater = updater_for(socket.local_addr().unwrap());
         let name = Name::from_utf8("_acme-challenge.example.org.").unwrap();
-        let txt = RData::TXT(TXT::new(vec!["digest-value".to_string()]));
+        let txt = RData::TXT(TXT::try_new(std::iter::once("digest-value".as_bytes())).unwrap());
 
         for (retract, class, ttl) in [
             (false, DNSClass::IN, CHALLENGE_TTL),

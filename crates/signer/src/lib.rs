@@ -751,7 +751,7 @@ mod tests {
         // Something to lose: a certificate issued and revoked by the instance
         // that is about to be replaced.
         let outgoing = running.get("le").unwrap().clone();
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         let csr = params.serialize_request(&key_pair).unwrap();
         let chain = match outgoing
@@ -899,7 +899,7 @@ mod tests {
         let running = build_backends(&[profile("le", cfg)], &parts, &SignerSet::default()).unwrap();
 
         let outgoing = running.get("le").unwrap().clone();
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         let csr = params.serialize_request(&key_pair).unwrap();
         let IssueOutcome::Issued(chain) = outgoing
@@ -1010,7 +1010,7 @@ mod tests {
         let signer = from_config(&cfg, &parts().await).expect("local_ca is a known backend");
 
         // Reached through the trait object, which is how handlers see it.
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         let csr = params.serialize_request(&key_pair).unwrap();
         let outcome = signer

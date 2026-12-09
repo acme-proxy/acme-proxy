@@ -168,7 +168,7 @@ pub fn make_csr(dns: &str) -> String {
 /// setting a common name, the other not) and then tests two different things
 /// while reading as though it tests one.
 pub fn make_csr_for(names: &[&str]) -> String {
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(
         names
             .iter()
@@ -183,7 +183,7 @@ pub fn make_csr_for(names: &[&str]) -> String {
 /// Like [`make_csr`], but with extra subject alternative names appended — so a
 /// test can build the CSR that smuggles an IP address alongside its DNS name.
 pub fn make_csr_with_sans(dns: &str, extra: Vec<rcgen::SanType>) -> String {
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec![dns.to_string()]).unwrap();
     params.subject_alt_names.extend(extra);
     let csr = params.serialize_request(&key_pair).unwrap();

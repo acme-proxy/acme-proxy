@@ -260,21 +260,24 @@ mod tests {
     /// otherwise never match, because the pieces arrive separately.
     #[test]
     fn txt_character_strings_are_concatenated() {
-        let single = TXT::new(vec!["one-piece".to_string()]);
+        let single = TXT::try_new(["one-piece"].iter().map(|s| s.as_bytes())).unwrap();
         assert_eq!(join_character_strings(&single), "one-piece");
 
-        let split = TXT::new(vec!["first".to_string(), "second".to_string()]);
+        let split = TXT::try_new(["first", "second"].iter().map(|s| s.as_bytes())).unwrap();
         assert_eq!(join_character_strings(&split), "firstsecond");
 
         // A record with no strings at all is the empty value, not a panic.
-        assert_eq!(join_character_strings(&TXT::new(vec![])), "");
+        assert_eq!(
+            join_character_strings(&TXT::try_new(std::iter::empty::<&[u8]>()).unwrap()),
+            ""
+        );
     }
 
     /// Non-UTF-8 in a TXT record is not a `dns-01` response; it must produce a
     /// value that simply fails the comparison rather than an error.
     #[test]
     fn non_utf8_txt_data_is_lossy_rather_than_fatal() {
-        let raw = TXT::from_bytes(vec![&[0xff, 0xfe]]);
+        let raw = TXT::try_new([&[0xff_u8, 0xfe][..]].into_iter()).unwrap();
         let joined = join_character_strings(&raw);
         assert!(!joined.is_empty());
         assert_ne!(joined, "expected-digest");
@@ -532,7 +535,7 @@ mod tests {
             let addr = spawn(vec![(
                 "_acme-challenge.example.com.",
                 RecordType::TXT,
-                RData::TXT(TXT::new(vec!["first".to_string(), "second".to_string()])),
+                RData::TXT(TXT::try_new(["first", "second"].iter().map(|s| s.as_bytes())).unwrap()),
             )])
             .await;
 

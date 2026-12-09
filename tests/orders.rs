@@ -1094,7 +1094,7 @@ async fn a_csr_whose_common_name_names_another_domain_is_refused() {
     let (app, signer, account_url, order_url) =
         setup_ready_order_with_signer(backend.clone()).await;
 
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     params
         .distinguished_name
@@ -1122,7 +1122,7 @@ async fn the_issued_leaf_carries_no_common_name_from_the_csr() {
 
     // A label rather than a domain, so it passes the order-binding check and
     // the only thing that can remove it is the CA's own subject reset.
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     params
         .distinguished_name

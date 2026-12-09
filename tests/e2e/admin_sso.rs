@@ -43,7 +43,7 @@ impl Drop for SsoLab {
 
 /// A lab CA, and one server certificate for the directory and Dex.
 fn certificates(hosts: &[&str]) -> (String, String, String) {
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params
@@ -56,7 +56,7 @@ fn certificates(hosts: &[&str]) -> (String, String, String) {
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(ca_params, ca_key);
 
-    let server_key = rcgen::KeyPair::generate().unwrap();
+    let server_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let names: Vec<String> = hosts.iter().map(ToString::to_string).collect();
     let server = rcgen::CertificateParams::new(names)
         .unwrap()

@@ -224,7 +224,7 @@ mod tests {
 
     /// A self-signed certificate PEM plus its key PEM.
     fn certificate() -> (String, rcgen::KeyPair) {
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
         let cert = params.self_signed(&key_pair).unwrap();
         (cert.pem(), key_pair)

@@ -1085,7 +1085,7 @@ mod softhsm {
     }
 
     fn make_csr_der(name: &str) -> Vec<u8> {
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = CertificateParams::new(vec![name.to_string()]).unwrap();
         params.serialize_request(&key_pair).unwrap().der().to_vec()
     }

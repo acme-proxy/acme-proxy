@@ -517,7 +517,7 @@ async fn a_certificate_without_an_aki_still_answers_on_its_serial_alone() {
     let (serial_hex, _) = acme_proxy_core::cert::cert_serial_and_spki(&leaf).unwrap();
     let serial_bytes = hex::decode(&serial_hex).unwrap();
 
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial_bytes));
     let no_aki = params.self_signed(&key).unwrap();

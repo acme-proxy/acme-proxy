@@ -637,7 +637,7 @@ mod tests {
     }
 
     fn csr_with(sans: Vec<SanType>, common_name: Option<&str>) -> Vec<u8> {
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = rcgen::CertificateParams::default();
         params.subject_alt_names = sans;
         params.distinguished_name = rcgen::DistinguishedName::new();
@@ -843,7 +843,7 @@ mod tests {
     /// upstream CA in the DER. Unreadable is refused, not waved through.
     #[test]
     fn a_common_name_in_an_unreadable_encoding_is_refused() {
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = rcgen::CertificateParams::default();
         params.subject_alt_names = vec![SanType::DnsName("a.example.com".try_into().unwrap())];
         params.distinguished_name = rcgen::DistinguishedName::new();
@@ -886,7 +886,7 @@ mod tests {
             tlv(0x31, &tlv(0x30, &attribute))
         }
 
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut subject = common_name("a.example.com");
         subject.extend(common_name("victim.example"));
         let mut info = tlv(0x02, &[0x00]);

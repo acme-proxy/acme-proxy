@@ -156,7 +156,7 @@ pub fn webpki_tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::ring_provider()))
         .with_safe_default_protocol_versions()
         .expect("ring provider supports the default protocol versions")
         .with_root_certificates(roots)
@@ -194,13 +194,13 @@ pub fn webpki_tls_config_with_ca(
     // Provider passed explicitly rather than installed as the process default:
     // `install_default` panics on a second call, which would make `cargo test`
     // depend on which tests happen to run together.
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| anyhow::anyhow!("building the TLS client configuration: {error}"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth())
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::ring_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|error| anyhow::anyhow!("building the TLS client configuration: {error}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
 }
 
 /// The transport under an outbound connection: a direct socket, or one
@@ -960,12 +960,12 @@ mod tests {
             // A self-signed certificate for the name the client will ask for;
             // the client validates nothing (this is the transport under test,
             // not a trust decision), so its contents do not matter.
-            let key_pair = rcgen::KeyPair::generate().unwrap();
+            let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
             let certificate = rcgen::CertificateParams::new(vec!["origin.example".to_string()])
                 .unwrap()
                 .self_signed(&key_pair)
                 .unwrap();
-            let provider = rustls::crypto::ring::default_provider();
+            let provider = crate::tls::ring_provider();
             let signing_key = provider
                 .key_provider
                 .load_private_key(

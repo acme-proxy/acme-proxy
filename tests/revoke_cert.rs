@@ -407,7 +407,7 @@ async fn unknown_certificate_is_rejected() {
     let account_url = register(&app, &signer).await;
 
     // A legitimately-built certificate, never issued by this server's CA.
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(vec!["unknown.example".to_string()]).unwrap();
     let cert = params.self_signed(&key_pair).unwrap();
 

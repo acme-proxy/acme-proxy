@@ -138,7 +138,7 @@ impl ServerCertVerifier for AcceptAnyServerCert {
 /// server — use [`crate::http_client::webpki_tls_config`] instead. `pub` only
 /// because `tests/reload.rs` links against this crate from outside it.
 pub fn accept_any_client_config(alpn: &[&[u8]]) -> anyhow::Result<Arc<ClientConfig>> {
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = crate::tls::ring_provider();
     let schemes = provider
         .signature_verification_algorithms
         .supported_schemes();
@@ -406,7 +406,7 @@ mod tests {
     /// `digest_of` lets a test sign the digest of *something else*, and
     /// `critical` lets it drop the criticality RFC 8737 requires.
     fn responder_cert(sans: Vec<SanType>, digest_of: &str, critical: bool) -> Vec<u8> {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.subject_alt_names = sans;
 
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_certificate_without_the_extension_is_refused() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.subject_alt_names = vec![dns_san("example.com")];
         let der = params
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_certificate_with_no_subject_alternative_name_is_refused() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let der = CertificateParams::default()
             .self_signed(&key_pair)
             .unwrap()
@@ -704,7 +704,7 @@ mod tests {
             key: PrivateKeyDer<'static>,
             alpn: &[&[u8]],
         ) -> SocketAddr {
-            let provider = rustls::crypto::ring::default_provider();
+            let provider = crate::tls::ring_provider();
             // `CertifiedKey::from_der` re-parses the certificate to check the
             // key matches, and trips on the critical extension exactly as
             // `with_single_cert` does. `new` takes an already-loaded key and
@@ -736,7 +736,7 @@ mod tests {
         /// A responder certificate plus its private key, the way a real client
         /// would present them.
         fn responder(identifier: &str, key_auth: &str) -> (Vec<u8>, PrivateKeyDer<'static>) {
-            let key_pair = KeyPair::generate().unwrap();
+            let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
             let key = PrivateKeyDer::try_from(key_pair.serialize_der()).unwrap();
 
             let mut params = CertificateParams::default();
@@ -843,7 +843,7 @@ mod tests {
     /// past it would be comparing arbitrary bytes to a SHA-256 digest.
     #[test]
     fn an_extension_that_is_not_a_32_octet_octet_string_is_refused() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.subject_alt_names = vec![dns_san("example.com")];
 

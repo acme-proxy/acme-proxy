@@ -676,7 +676,7 @@ async fn a_csr_requesting_ca_powers_yields_a_leaf_without_them() {
     let account_url = register(&app, &signer).await;
     let order_url = ready_order(&app, &signer, &account_url, "example.com").await;
 
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     params.key_usages = vec![

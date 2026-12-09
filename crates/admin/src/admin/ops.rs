@@ -1910,7 +1910,7 @@ mod tests {
         .await
         .unwrap();
 
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         let csr = params.serialize_request(&key_pair).unwrap();
         let chain = match signer

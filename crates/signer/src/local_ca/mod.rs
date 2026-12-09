@@ -708,7 +708,7 @@ mod tests {
 
     /// Builds a real CSR for `name` and returns its DER bytes.
     fn make_csr_der(name: &str) -> Vec<u8> {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = CertificateParams::new(vec![name.to_string()]).unwrap();
         let csr = params.serialize_request(&key_pair).unwrap();
         csr.der().to_vec()
@@ -830,7 +830,13 @@ mod tests {
         let key_path = dir.join("ca.key");
         fs::write(&cert_path, include_str!("testdata/repeated_dc_ca.pem")).unwrap();
         // Any key: the subject is refused before the key is put to use.
-        fs::write(&key_path, KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        fs::write(
+            &key_path,
+            KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                .unwrap()
+                .serialize_pem(),
+        )
+        .unwrap();
         let cfg = LocalCaConfig {
             cert_path: cert_path.to_string_lossy().into_owned(),
             key_path: key_path.to_string_lossy().into_owned(),
@@ -1178,7 +1184,7 @@ mod tests {
     async fn issue_rejects_a_non_dns_san() {
         let ca = LocalCa::generate_in_memory("ecdsa-p256", 90, memory_db().await).unwrap();
 
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         params
             .subject_alt_names
@@ -1193,7 +1199,7 @@ mod tests {
     async fn issue_rejects_an_email_san() {
         let ca = LocalCa::generate_in_memory("ecdsa-p256", 90, memory_db().await).unwrap();
 
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         params.subject_alt_names.push(SanType::Rfc822Name(
             "someone@example.com".try_into().unwrap(),
@@ -1215,7 +1221,7 @@ mod tests {
     async fn issue_refuses_to_grant_ca_powers_a_csr_asks_for() {
         let ca = LocalCa::generate_in_memory("ecdsa-p256", 90, memory_db().await).unwrap();
 
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![
@@ -1324,7 +1330,7 @@ mod tests {
         let ca = LocalCa::generate_in_memory("ecdsa-p256", 90, memory_db().await).unwrap();
 
         // One key pair, two separate issuances.
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut serials = Vec::new();
         for _ in 0..2 {
             let params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
@@ -2161,7 +2167,7 @@ mod tests {
         // an operator's PEM, or the certificate beside a PKCS#11 key, usually
         // has. Deriving the CRL's AKI would disagree with it.
         let dir = acme_proxy_core::testutil::TempDir::new("ca-key-id");
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         params.key_identifier_method = rcgen::KeyIdMethod::PreSpecified(vec![0xab; 20]);
