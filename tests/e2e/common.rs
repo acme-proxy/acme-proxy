@@ -103,7 +103,8 @@ pub fn ensure_images_built() {
                 exit 0
             fi
             {runtime} build -t bind-e2e -f tests/e2e/bind.Containerfile tests/e2e &&
-            {runtime} build --build-arg CARGO_PROFILE=e2e -t acme-proxy-e2e -f Containerfile . &&
+            {runtime} build --build-arg CARGO_PROFILE=e2e -t acme-proxy-base-e2e -f Containerfile . &&
+            {runtime} build -t acme-proxy-e2e -f tests/e2e/proxy.Containerfile tests/e2e &&
             {runtime} build -t netbox-mock-e2e -f tests/e2e/netbox_mock.Containerfile tests/e2e &&
             {runtime} build -t phpipam-mock-e2e -f tests/e2e/phpipam_mock.Containerfile tests/e2e &&
             {runtime} build -t certbot-e2e -f tests/e2e/certbot.Containerfile tests/e2e &&
@@ -149,6 +150,17 @@ impl Lab {
         env_upstream: Vec<(&str, &str)>,
     ) -> Self {
         Self::new_internal(env, Some(env_upstream), vec![]).await
+    }
+
+    /// [`Lab::new_with_upstream`] and [`Lab::new_with_files`] at once: a relaying
+    /// proxy whose configuration names a file — a `script` DNS provider —
+    /// that has to be on disk before it starts.
+    pub async fn new_with_upstream_and_files(
+        env: Vec<(&str, &str)>,
+        env_upstream: Vec<(&str, &str)>,
+        files: Vec<(&str, Vec<u8>)>,
+    ) -> Self {
+        Self::new_internal(env, Some(env_upstream), files).await
     }
 
     /// Like [`Lab::new`], but additionally copies each `(target_path, bytes)`

@@ -128,19 +128,23 @@ attempt with the script's first line of output. The script owes what every
 provider does: `upsert` adds the value beside any already at the name, `delete`
 removes only that value, and either succeeds when there is nothing to do.
 
+This one publishes with `nsupdate`, reading its TSIG key from a file of its
+own, since the environment is empty and argv is visible to every process on
+the host. It is the script the end-to-end lab runs, with `args = ["<server>"]`:
+
 ```sh
 #!/bin/sh
-# A sketch for a host whose CLI is `dnsctl`: credentials come from a file of
-# its own, since the environment is empty.
 set -eu
-zone=example.com.
 case "$ACME_PROXY_DNS01_ACTION" in
-  upsert) dnsctl --config /etc/dnsctl.conf add-txt "$ACME_PROXY_DNS01_NAME" \
-            "$ACME_PROXY_DNS01_VALUE" --zone "$zone" ;;
-  delete) dnsctl --config /etc/dnsctl.conf del-txt "$ACME_PROXY_DNS01_NAME" \
-            "$ACME_PROXY_DNS01_VALUE" --zone "$zone" || true ;;
+  upsert) change="update add $ACME_PROXY_DNS01_NAME 60 TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+  delete) change="update delete $ACME_PROXY_DNS01_NAME TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+  *) echo "unknown action: $ACME_PROXY_DNS01_ACTION"; exit 2 ;;
 esac
+printf 'server %s\n%s\nsend\n' "$1" "$change" | nsupdate -k /etc/acme-proxy/dns01.key
 ```
+
+For another host, swap the last line for its CLI or API, keeping the two
+rules: add beside what is there, remove only this value.
 
 ### `[signer.relay.dns01.script]`
 
