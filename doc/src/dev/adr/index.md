@@ -88,6 +88,10 @@ module alone:
 - `crates/jobs/src/metrics.rs`: bounded cardinality, families declared even
   when empty, and counters that survive a reload.
 - `crates/jobs/src/notify/expiry.rs`: why the expiry notice is a digest.
+- `crates/signer/src/relay/dns01/mod.rs`: why the relay writes DNS at all, and
+  what every DNS provider owes it — records added and removed by value, zones
+  configured rather than discovered, record sets replaced only by naming the
+  set being replaced, and no secret in an error, a log line or a URL.
 - `crates/server/src/reload.rs`: the swap's mechanics and what stays frozen.
 
 ## Writing an ADR
