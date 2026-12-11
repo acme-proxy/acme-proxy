@@ -134,6 +134,12 @@ migrated configuration before restarting.
   adds and removes one value at a time, and takes every secret from a `*_file`
   sibling as well as inline. See the book's DNS Providers page. The Cloudflare
   provider builds on the one Jasper V. (@axodouble) contributed in #53.
+  **The seven API providers have not yet run against their real services**:
+  each is written from, and re-checked against, its official API reference,
+  and tested against a local imitation of it, while `rfc2136` and `script` run
+  end to end in the lab against a real nameserver. Community tests are very
+  welcome — try one against a staging CA and tell us how it went, on success
+  as much as on failure; the book's page says what to send.
 - **A listener can get its own certificate from an endpoint** (#51).
   `[server.tls.acme]` and `[admin.tls.acme]` name one of this server's
   endpoints, and the process serving the listener obtains and renews

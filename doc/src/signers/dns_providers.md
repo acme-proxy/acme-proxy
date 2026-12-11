@@ -5,20 +5,43 @@ upstream CA asks for itself. `signer.relay.dns01.provider` picks how it writes
 the record; only that provider's section is read. The set follows certbot's DNS
 plugins, without the regional and little-used ones.
 
-| Provider | For | Credential |
-|---|---|---|
-| [`rfc2136`](#rfc2136) | BIND, PowerDNS, Knot, any RFC 2136 server | TSIG key |
-| [`script`](#script) | Anything else: your own script | Whatever it reads |
-| [`cloudflare`](#cloudflare) | Zones on Cloudflare | API token |
-| [`route53`](#route53) | Amazon Route 53 | IAM access key |
-| [`google`](#google) | Google Cloud DNS | Service-account key file |
-| [`digitalocean`](#digitalocean) | DigitalOcean DNS | API token |
-| [`linode`](#linode) | Linode (Akamai Cloud) DNS | API token |
-| [`dnsimple`](#dnsimple) | DNSimple | Account token |
-| [`ovh`](#ovh) | OVHcloud | Application key, secret, consumer key |
+| Provider | For | Credential | Tested |
+|---|---|---|---|
+| [`rfc2136`](#rfc2136) | BIND, PowerDNS, Knot, any RFC 2136 server | TSIG key | end to end, against BIND |
+| [`script`](#script) | Anything else: your own script | Whatever it reads | end to end, against BIND |
+| [`cloudflare`](#cloudflare) | Zones on Cloudflare | API token | [not yet live](#help-wanted-the-api-providers) |
+| [`route53`](#route53) | Amazon Route 53 | IAM access key | [not yet live](#help-wanted-the-api-providers) |
+| [`google`](#google) | Google Cloud DNS | Service-account key file | [not yet live](#help-wanted-the-api-providers) |
+| [`digitalocean`](#digitalocean) | DigitalOcean DNS | API token | [not yet live](#help-wanted-the-api-providers) |
+| [`linode`](#linode) | Linode (Akamai Cloud) DNS | API token | [not yet live](#help-wanted-the-api-providers) |
+| [`dnsimple`](#dnsimple) | DNSimple | Account token | [not yet live](#help-wanted-the-api-providers) |
+| [`ovh`](#ovh) | OVHcloud | Application key, secret, consumer key | [not yet live](#help-wanted-the-api-providers) |
 
 A host with no provider here — Azure DNS, a registrar, an in-house IPAM — is the
 `script` provider's job.
+
+### Help wanted: the API providers
+
+The seven API providers are new, and **none has yet run against its real
+service.** Each was written from its provider's official API reference,
+checked against it again, and is tested against a local imitation of that API
+— which catches our mistakes, not the provider's surprises. `rfc2136` and
+`script` are different: the end-to-end lab runs them against a real BIND and a
+real upstream CA.
+
+So if your zone lives at one of these providers, we would love to hear how
+it went:
+
+- **Try it against a staging CA first**, such as Let's Encrypt's
+  (`https://acme-staging-v02.api.letsencrypt.org/directory`). A provider that
+  misbehaves fails the order with the provider's own error message — it only
+  ever removes records holding its own challenge value — but a public CA
+  counts every failed validation against its rate limits.
+- **Then tell us**, on the
+  [issue tracker](https://github.com/acme-proxy/acme-proxy/issues): it worked
+  (that alone is worth an issue — it moves the provider to tested), or the
+  error, the `signer_relay_dns_01_*` log lines at `debug`, and your
+  `[signer.relay.dns01.<provider>]` section with its secrets removed.
 
 ## What every provider does
 
