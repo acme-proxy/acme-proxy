@@ -115,10 +115,12 @@ endpoints it mounts.
 | `[database]` | The SQLite file or PostgreSQL server | no | [below](#database) |
 | `[server]` | Listen socket, public URL, admission control | no | [below](#server) |
 | `[server.tls]` | HTTPS on the ACME listener | no | [below](#servertls) |
+| `[server.tls.acme]` | The ACME listener's certificate, from an endpoint | no | [TLS Termination](../features/tls_termination.md#reference) |
 | `[admin]` | The web admin listener and its sessions | no | [below](#admin) |
 | `[admin.filter]` | Who may reach the admin listener | no | [below](#adminfilter) |
 | `[admin.notify]` | Operator security notifications | no | [below](#adminnotify) |
 | `[admin.tls]` | HTTPS on the admin listener | no | [below](#admintls) |
+| `[admin.tls.acme]` | The admin listener's certificate, from an endpoint | no | [TLS Termination](../features/tls_termination.md#reference) |
 | `[admin.auth]` | Single sign-on: OpenID Connect and LDAP realms | no | [Single Sign-On](../operations/webadmin_sso.md#reference) |
 | `[nonce]` | Replay-nonce freshness | no | [below](#nonce) |
 | `[audit]` | Reverse lookups and retention for the trail | no | [below](#audit) |

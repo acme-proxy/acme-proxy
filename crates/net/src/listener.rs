@@ -541,6 +541,7 @@ mod tests {
                 cert_path: dir.join("server.pem").display().to_string(),
                 key_path: dir.join("server.key").display().to_string(),
                 handshake_timeout: acme_proxy_core::config::ConfigDuration::from_millis(5_000),
+                acme: Default::default(),
             },
             ..ServerConfig::default()
         }

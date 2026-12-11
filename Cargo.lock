@@ -240,12 +240,15 @@ dependencies = [
  "anyhow",
  "axum",
  "http-body-util",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]

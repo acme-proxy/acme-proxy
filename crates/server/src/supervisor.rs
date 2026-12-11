@@ -37,6 +37,9 @@ pub(super) struct Cells {
     pub(super) acme: acme_proxy_net::listener::ListenerHandle,
     pub(super) admin: acme_proxy_net::listener::ListenerHandle,
     pub(super) metrics: acme_proxy_net::listener::ListenerHandle,
+    /// What the listener certificate managers read; see
+    /// [`crate::listener_cert::View`].
+    pub(super) listener_view: tokio::sync::watch::Sender<Arc<crate::listener_cert::View>>,
 }
 
 /// Serves reload requests for the life of the process.
@@ -52,15 +55,96 @@ pub(super) async fn supervise_reloads(
     mut resolved: Vec<acme_proxy_core::config::EndpointConfig>,
     assembly: Arc<Assembly>,
     cells: Cells,
+    mut swaps: tokio::sync::mpsc::UnboundedReceiver<crate::listener_cert::Listener>,
 ) {
     let mut generation: u64 = 1;
+    let mut reloading = true;
 
-    while let Some(request) = reloads.recv().await {
+    loop {
+        // Two sources: reloads, and the TLS-only rebuilds a renewed listener
+        // certificate asks for. Both are served here, one at a time, so a
+        // rebuild never reads the certificate files while a reload is reading
+        // them too. The loop outlives the reload source, which a caller with
+        // no `SIGHUP` closes at once; it ends when both are closed.
+        let request = tokio::select! {
+            request = reloads.recv(), if reloading => match request {
+                Some(request) => request,
+                None => {
+                    reloading = false;
+                    continue;
+                }
+            },
+            swap = swaps.recv() => match swap {
+                Some(listener) => {
+                    swap_tls(&config, &cells, listener);
+                    continue;
+                }
+                None if reloading => {
+                    // No manager is left to ask. Serve reloads alone.
+                    let mut reloads_only = reloads;
+                    while let Some(request) = reloads_only.recv().await {
+                        reload_once(roles, request, &mut config, &mut resolved, &assembly, &cells, &mut generation).await;
+                    }
+                    return;
+                }
+                None => return,
+            },
+        };
+        reload_once(
+            roles,
+            request,
+            &mut config,
+            &mut resolved,
+            &assembly,
+            &cells,
+            &mut generation,
+        )
+        .await;
+    }
+}
+
+/// Rebuilds one listener's TLS from its files under the current
+/// configuration, and publishes it. A failure keeps what is served.
+fn swap_tls(config: &Config, cells: &Cells, listener: crate::listener_cert::Listener) {
+    use crate::listener_cert::Listener;
+    let (built, handle) = match listener {
+        Listener::Acme => (super::generation::acme_tls(config), &cells.acme),
+        Listener::Admin => (super::generation::admin_tls(config), &cells.admin),
+    };
+    match built {
+        Ok(settings) => {
+            handle.set_tls(settings);
+            info!(
+                event = "tls_cert_reloaded",
+                outcome = "success",
+                listener = listener.label(),
+            );
+        }
+        Err(error) => error!(
+            event = "tls_cert_reload_failed",
+            outcome = "failure",
+            listener = listener.label(),
+            error = %error,
+        ),
+    }
+}
+
+/// Serves one reload request: build, publish, answer.
+async fn reload_once(
+    roles: crate::RoleSet,
+    request: crate::reload::ReloadRequest,
+    config: &mut Arc<Config>,
+    resolved: &mut Vec<acme_proxy_core::config::EndpointConfig>,
+    assembly: &Arc<Assembly>,
+    cells: &Cells,
+    generation: &mut u64,
+) {
+    {
         let started = std::time::Instant::now();
         info!(
             event = "server_config_reload_requested",
             outcome = "progress",
-            generation = generation,
+            generation = *generation,
         );
 
         // The build phase runs on a blocking thread, and that is not a
@@ -97,22 +181,15 @@ pub(super) async fn supervise_reloads(
             super::store_first_crls(prepared.signers()).await;
         }
         let outcome = outcome.map(|prepared| {
-            publish_reload(
-                prepared,
-                &config,
-                &assembly,
-                &cells,
-                generation + 1,
-                started,
-            )
+            publish_reload(prepared, config, assembly, cells, *generation + 1, started)
         });
 
         match outcome {
             Ok(reloaded) => {
                 let report = reloaded.report;
-                config = reloaded.config;
-                resolved = reloaded.resolved;
-                generation = report.generation;
+                *config = reloaded.config;
+                *resolved = reloaded.resolved;
+                *generation = report.generation;
                 info!(
                     event = "server_config_reloaded",
                     outcome = "success",
@@ -139,7 +216,7 @@ pub(super) async fn supervise_reloads(
                             protocol = if config.server.tls.enabled { "https" } else { "http" }
                         ),
                         Role::Admin => {
-                            announce_admin_listener(&config, &assembly.database, &address).await;
+                            announce_admin_listener(config, &assembly.database, &address).await;
                         }
                         Role::Metrics => announce_metrics_listener(&address),
                     }
@@ -167,14 +244,14 @@ pub(super) async fn supervise_reloads(
                     crate::reload::ReloadError::Frozen { .. } => warn!(
                         event = "server_config_reload_refused",
                         outcome = "failure",
-                        generation = generation,
+                        generation = *generation,
                         reason = error.kind(),
                         error = %error,
                     ),
                     _ => error!(
                         event = "server_config_reload_failed",
                         outcome = "failure",
-                        generation = generation,
+                        generation = *generation,
                         reason = error.kind(),
                         error = %error,
                     ),

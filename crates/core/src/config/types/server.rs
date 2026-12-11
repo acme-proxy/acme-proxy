@@ -78,6 +78,9 @@ pub struct TlsConfig {
     pub cert_path: String,
     pub key_path: String,
     pub handshake_timeout: ConfigDuration,
+    /// Obtain and renew `cert_path`/`key_path` through one of this server's
+    /// own endpoints. Off while `endpoint` is empty.
+    pub acme: ListenerAcmeConfig,
 }
 
 impl Default for TlsConfig {
@@ -87,6 +90,50 @@ impl Default for TlsConfig {
             cert_path: "server.pem".to_string(),
             key_path: "server.key".to_string(),
             handshake_timeout: ConfigDuration::from_millis(10_000),
+            acme: ListenerAcmeConfig::default(),
+        }
+    }
+}
+
+/// A listener's own certificate, issued by one of this server's endpoints:
+/// `[server.tls.acme]` and `[admin.tls.acme]`.
+///
+/// The process serving the listener generates the key, so the key never leaves
+/// the host that serves it and never enters the database; the certificate is an
+/// ordinary order at `endpoint`, issued by that endpoint's signer through the
+/// worker like any other. See `acme_proxy_server::listener_cert`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ListenerAcmeConfig {
+    /// The `[endpoints.<name>]` that issues the certificate. Empty is off.
+    pub endpoint: String,
+    /// The DNS names the certificate is for. Empty means the host of the
+    /// listener's own base URL.
+    #[serde(deserialize_with = "string_list")]
+    pub identifiers: Vec<String>,
+    /// The ACME profile asked of the endpoint's signer. Empty asks for none, so
+    /// the signer's default applies.
+    pub profile: String,
+    /// How often the current certificate is looked at, and the longest wait
+    /// between two attempts after a failure.
+    pub check_interval: ConfigDuration,
+}
+
+impl ListenerAcmeConfig {
+    /// Whether the listener's certificate is managed at all.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        !self.endpoint.is_empty()
+    }
+}
+
+impl Default for ListenerAcmeConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: String::new(),
+            identifiers: Vec::new(),
+            profile: String::new(),
+            check_interval: ConfigDuration::from_secs(3_600),
         }
     }
 }
@@ -204,6 +251,8 @@ pub struct AdminTlsConfig {
     pub cert_path: String,
     pub key_path: String,
     pub handshake_timeout: ConfigDuration,
+    /// See [`TlsConfig::acme`].
+    pub acme: ListenerAcmeConfig,
 }
 
 impl Default for AdminTlsConfig {
@@ -213,6 +262,7 @@ impl Default for AdminTlsConfig {
             cert_path: "admin.pem".to_string(),
             key_path: "admin.key".to_string(),
             handshake_timeout: ConfigDuration::from_millis(10_000),
+            acme: ListenerAcmeConfig::default(),
         }
     }
 }

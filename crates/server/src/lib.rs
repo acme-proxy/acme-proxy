@@ -49,6 +49,7 @@ use acme_proxy_store::db::Database;
 pub mod assembly;
 pub mod endpoint;
 pub mod generation;
+pub mod listener_cert;
 pub mod logging;
 pub mod reload;
 pub mod roles;
@@ -329,6 +330,16 @@ pub async fn serve_on_with_reloads(
         announce_endpoint(endpoint).await;
     }
 
+    // What the listener certificate managers read, republished by every
+    // reload; and the channel they ask the supervisor to rebuild a listener's
+    // TLS through. See `listener_cert`.
+    let (listener_view_tx, listener_view_rx) =
+        tokio::sync::watch::channel(Arc::new(listener_cert::View {
+            config: config.clone(),
+            endpoints: generation.endpoints.clone(),
+        }));
+    let (tls_swap_tx, tls_swap_rx) = tokio::sync::mpsc::unbounded_channel();
+
     let Generation {
         endpoints: _,
         acme_app,
@@ -360,6 +371,29 @@ pub async fn serve_on_with_reloads(
     // Only the `worker` role runs it. The cells are created either way, so the
     // supervisor keeps one shape and a reload republishes into them whether or
     // not anything is draining here.
+    // One certificate manager per listener this process serves. A worker-only
+    // process serves none, so it runs none: the key belongs on the host that
+    // presents it.
+    let _listener_certs: Vec<AbortOnDrop> = [
+        (ProcessRole::Acme, listener_cert::Listener::Acme),
+        (ProcessRole::Admin, listener_cert::Listener::Admin),
+    ]
+    .into_iter()
+    .filter(|(role, _)| roles.has(*role))
+    .map(|(_, listener)| {
+        let manager = listener_cert::Manager::new(
+            listener,
+            database.clone(),
+            job_queue.clone(),
+            tls_swap_tx.clone(),
+        );
+        AbortOnDrop(tokio::spawn(
+            manager.run(listener_view_rx.clone(), shutdown_rx.clone()),
+        ))
+    })
+    .collect();
+    drop(tls_swap_tx);
+
     let (registry_tx, registry_rx) = tokio::sync::watch::channel(Arc::new(job_registry));
     let (jobs_tx, jobs_rx) = tokio::sync::watch::channel(Arc::new(config.jobs.clone()));
     let mut job_runner = roles.has(ProcessRole::Worker).then(|| {
@@ -469,7 +503,9 @@ pub async fn serve_on_with_reloads(
             acme: acme_handle,
             admin: admin_handle,
             metrics: metrics_handle,
+            listener_view: listener_view_tx,
         },
+        tls_swap_rx,
     )));
 
     // Nothing is drained here any more. A notification in flight at shutdown is

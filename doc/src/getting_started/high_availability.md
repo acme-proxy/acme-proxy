@@ -65,6 +65,11 @@ Use real certificates for the listeners, not the self-signed ones `init`
 generates per host. Behind one name, every node must present a certificate
 clients trust for that name.
 
+`[server.tls.acme]` gets that certificate from an endpoint. Each instance orders
+its own, with a key that stays on its host, so `cert_path` and `key_path` must
+be local to each instance and never on a shared volume. See
+[Certificates from an endpoint](../features/tls_termination.md#certificates-from-an-endpoint).
+
 ## What the load balancer checks
 
 | Path | Answers | Use it for |

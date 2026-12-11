@@ -33,6 +33,30 @@ pub(crate) struct Generation {
     pub(super) admin_tls: Option<tls::TlsSettings>,
 }
 
+/// The ACME listener's TLS, built from its files (or `None` with TLS off).
+/// Shared by a generation and by the TLS-only rebuild a renewed listener
+/// certificate asks the supervisor for.
+pub(crate) fn acme_tls(config: &Config) -> anyhow::Result<Option<tls::TlsSettings>> {
+    Ok(tls::from_config(&config.server)
+        .inspect_err(|error| {
+            error!(event = "tls_init_failed", outcome = "failure", error = %error);
+        })?
+        .map(|acceptor| {
+            tls::TlsSettings::new(acceptor, config.server.tls.handshake_timeout.as_std())
+        }))
+}
+
+/// [`acme_tls`] for the admin listener.
+pub(crate) fn admin_tls(config: &Config) -> anyhow::Result<Option<tls::TlsSettings>> {
+    Ok(tls::admin_from_config(&config.admin)
+        .inspect_err(|error| {
+            error!(event = "admin_tls_init_failed", outcome = "failure", error = %error);
+        })?
+        .map(|acceptor| {
+            tls::TlsSettings::new(acceptor, config.admin.tls.handshake_timeout.as_std())
+        }))
+}
+
 /// Builds one generation: endpoints, both routers, the job registry, the audit
 /// trail and both TLS acceptors.
 ///
@@ -68,23 +92,23 @@ pub(crate) fn build_generation(
     let database = assembly.database.clone();
     let endpoints = crate::endpoint::build_all_with(config, resolved, parts)?;
 
-    let tls = tls::from_config(&config.server)
-        .inspect_err(|error| {
-            error!(event = "tls_init_failed", outcome = "failure", error = %error);
-        })?
-        .map(|acceptor| {
-            tls::TlsSettings::new(acceptor, config.server.tls.handshake_timeout.as_std())
-        });
+    // A `[*.tls.acme]` that cannot work is refused here, at startup and on
+    // every reload, rather than failing its first renewal an hour later.
+    crate::listener_cert::check_config(config, resolved).inspect_err(|error| {
+        error!(event = "tls_init_failed", outcome = "failure", error = %error);
+    })?;
+
+    // Only a process that binds the ACME socket reads its certificate: a
+    // worker-only process would otherwise generate a self-signed one it never
+    // serves, beside the managed one an `acme` process renews.
+    let tls = match roles.has(crate::ProcessRole::Acme) {
+        false => None,
+        true => acme_tls(config)?,
+    };
 
     let admin_tls = match admin_enabled {
         false => None,
-        true => tls::admin_from_config(&config.admin)
-            .inspect_err(|error| {
-                error!(event = "admin_tls_init_failed", outcome = "failure", error = %error);
-            })?
-            .map(|acceptor| {
-                tls::TlsSettings::new(acceptor, config.admin.tls.handshake_timeout.as_std())
-            }),
+        true => admin_tls(config)?,
     };
 
     let job_registry =
@@ -664,6 +688,14 @@ pub(super) fn publish_reload(
 
     cells.acme.set_tls(built.tls);
     cells.admin.set_tls(built.admin_tls);
+    // What the listener certificate managers read: the configuration they
+    // check their section against, and the endpoints they place orders at.
+    cells
+        .listener_view
+        .send_replace(Arc::new(crate::listener_cert::View {
+            config: next.clone(),
+            endpoints: built.endpoints.clone(),
+        }));
     let opened = sockets.bound.clone();
     sockets.publish(cells);
 
