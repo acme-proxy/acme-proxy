@@ -622,6 +622,54 @@ async fn unusable_tls_material_stops_startup() {
     assert!(!error.to_string().is_empty());
 }
 
+/// The panel's TLS material is held to the same rule as the ACME listener's:
+/// unusable files stop startup.
+#[tokio::test]
+async fn unusable_admin_tls_material_stops_startup() {
+    let dir = temp_dir();
+    let mut config = config_in(&dir, false);
+    config.admin.enabled = true;
+    // Distinct from the ACME bind; the socket itself is handed in below.
+    config.admin.bind_address = "127.0.0.1:1".to_string();
+    config.admin.tls.enabled = true;
+    config.admin.tls.cert_path = dir.join("admin.pem").display().to_string();
+    config.admin.tls.key_path = dir.join("admin.key").display().to_string();
+    std::fs::write(dir.join("admin.pem"), "not a certificate").unwrap();
+    std::fs::write(dir.join("admin.key"), "not a key").unwrap();
+
+    let database = Arc::new(Database::connect_in_memory().await.unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let error = serve_on_with(
+        Arc::new(config),
+        database,
+        listener,
+        Some(admin_listener),
+        None,
+        std::future::ready(()),
+    )
+    .await
+    .expect_err("unreadable admin TLS material must not start a server");
+    assert!(error.to_string().contains("admin.pem"), "{error}");
+}
+
+/// A `[server.tls.acme]` naming an endpoint that is not mounted stops
+/// startup, rather than failing its first renewal an hour later.
+#[tokio::test]
+async fn a_listener_certificate_from_an_unmounted_endpoint_refuses_to_serve() {
+    let dir = temp_dir();
+    let mut config = config_in(&dir, true);
+    config.server.base_url = "https://localhost:3000".to_string();
+    config.server.tls.acme.endpoint = "elsewhere".to_string();
+
+    let database = Arc::new(Database::connect_in_memory().await.unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let error = serve_on(Arc::new(config), database, listener, std::future::ready(()))
+        .await
+        .expect_err("an unmounted endpoint must not start a server");
+    assert!(error.to_string().contains("`elsewhere`"), "{error}");
+}
+
 /// `run` binds `server.bind_address` itself, so an unusable one is reported
 /// rather than panicking.
 #[tokio::test]

@@ -114,7 +114,9 @@ certificate at `cert_path` and renews it when any of these holds:
 - the file is missing;
 - the certificate was not issued by the endpoint: self-signed, or supplied by
   hand;
-- its names differ from the configured identifiers;
+- the order it came from asked for other names than the configured
+  identifiers (what was ordered counts, not the certificate's SANs, which a
+  signer may widen);
 - it was revoked;
 - it has entered its renewal window, the last third of its lifetime. This is
   the window [ARI](renewal_info.md) suggests to clients.
@@ -125,7 +127,9 @@ order: the worker signs it through the endpoint's signer, and it shows up in
 `acme-proxy order list`, the audit trail and the expiry digest. It can be
 revoked like any other. Once the order is valid, the chain replaces
 `cert_path`, the new key replaces `key_path`, and the next connection is served
-the new certificate on the same socket.
+the new certificate on the same socket. A process stopped between those two
+writes finishes the second one when it next starts, logged as
+`tls_key_recovered`.
 
 On a first start with no files, the listener starts on a self-signed
 certificate, which is replaced as soon as the worker has signed.
@@ -143,13 +147,16 @@ A few rules hold:
   required.
 - **One account per listener.** The order belongs to an account keyed by the
   listener's key, and each renewal rolls that account onto the new key.
-  Deactivating that account stops renewal, which is logged as
-  `tls_cert_renewal_failed`.
+  Deactivating that account is final, so the listener drops the key it was
+  certifying and starts over with a new key and a new account, which is
+  logged as `tls_cert_renewal_failed`.
 - **A refused order is retried** one `check_interval` after it was placed, and
   each refusal is logged once.
 - **With several instances**, each one gets its own certificate (see
   [High availability](../getting_started/high_availability.md)). `cert_path`
-  must therefore not be shared between them.
+  must therefore not be shared between them. Within one instance, the two
+  listeners cannot both renew one `cert_path` or `key_path` either: startup
+  refuses it.
 
 ### Reference
 
@@ -168,10 +175,13 @@ since only `dns` identifiers are issued.
 **`profile`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SERVER__TLS__ACME__PROFILE`, `ACME_PROXY_ADMIN__TLS__ACME__PROFILE`*
 
 The [ACME profile](acme_profiles.md) asked of the endpoint's signer. Empty asks
-for none, so the signer's default applies.
+for none, so the signer's default applies. Changing it is not by itself a
+reason to renew: the next certificate is ordered with the new profile, when
+one of the reasons above comes due.
 
 **`check_interval`** (`Duration`) — *Default: `"1h"` | Env: `ACME_PROXY_SERVER__TLS__ACME__CHECK_INTERVAL`, `ACME_PROXY_ADMIN__TLS__ACME__CHECK_INTERVAL`*
 
 How often the certificate is checked, and how long to wait before trying again
 after a refused order. A certificate inside its renewal window is renewed at
 the next check, so keep this well under a third of the certificate's lifetime.
+Startup, and a reload, refuse a value under `"1m"`.

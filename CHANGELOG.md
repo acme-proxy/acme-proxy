@@ -148,6 +148,11 @@ migrated configuration before restarting.
   serve a publicly trusted certificate. The key is generated on the host that
   serves it and never enters the database. The certificate is an ordinary
   order, so it shows up in `order list`, the audit trail and the expiry digest.
+  A process stopped between writing a renewed certificate and its key finishes
+  the install when it next starts (`tls_key_recovered`). A deactivated renewal
+  account is replaced with a new one instead of stopping renewal. Startup
+  refuses a `check_interval` under `"1m"` and both listeners renewing the same
+  `cert_path` or `key_path`.
   See [TLS Termination](doc/src/features/tls_termination.md#certificates-from-an-endpoint).
 - A `worker`-only process no longer reads or generates the ACME listener's
   certificate, since it serves no ACME listener.

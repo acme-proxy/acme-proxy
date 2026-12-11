@@ -1266,3 +1266,25 @@ async fn a_process_without_the_admin_role_reloads_over_an_admin_section() {
 
     server.stop().await;
 }
+
+/// A worker-only process serves no listener, so it runs no listener
+/// certificate manager and the supervisor's TLS-swap source closes at once.
+/// Its reloads must still be served, by the loop the supervisor falls back to.
+#[tokio::test]
+async fn a_worker_only_process_still_serves_its_reloads() {
+    let dir = TempDir::shared("reload-worker").await;
+    write_config(&dir, false, "https://before.example", "");
+    let server = boot_as(
+        RoleSet::parse(Some("worker")).unwrap(),
+        load_from(&dir),
+        false,
+    )
+    .await;
+
+    write_config(&dir, false, "https://after.example", "");
+    assert_eq!(server.reload.reload().await.unwrap().generation, 2);
+    write_config(&dir, false, "https://third.example", "");
+    assert_eq!(server.reload.reload().await.unwrap().generation, 3);
+
+    server.stop().await;
+}

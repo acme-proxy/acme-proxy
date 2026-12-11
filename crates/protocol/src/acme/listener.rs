@@ -57,6 +57,11 @@ pub enum ListenerOrderError {
 /// rolled to the pending key. Otherwise the account that holds `previous` (the
 /// key of the certificate being replaced) is rolled to `pubkey`, so one
 /// listener keeps one account. With neither, a new account is created.
+///
+/// A deactivated account is never rolled onto a new key: deactivation is
+/// final (RFC 8555 §7.3.6), so the listener starts over with a new account
+/// instead. One found at `pubkey` itself is returned as it is, for the caller
+/// to drop that key.
 pub async fn listener_account(
     database: &Database,
     endpoint: &str,
@@ -68,6 +73,7 @@ pub async fn listener_account(
     }
     if let Some(previous) = previous
         && let Some(mut account) = Account::find_by_pubkey(endpoint, previous, database).await?
+        && !account.is_deactivated()
     {
         account.update_pubkey(pubkey, database).await?;
         return Ok(account);
@@ -140,7 +146,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::acme::order::tests::endpoint;
+    use crate::acme::order::tests::{endpoint, endpoint_with};
     use acme_proxy_net::challenge::ChallengeRegistry;
     use acme_proxy_store::status::AuthzStatus;
 
@@ -242,6 +248,54 @@ mod tests {
             .await
             .unwrap(),
             1
+        );
+    }
+
+    /// A profile the endpoint's signer does not offer is refused as it
+    /// would be for a client, and nothing is written.
+    #[tokio::test]
+    async fn a_profile_the_endpoint_does_not_offer_places_no_order() {
+        use acme_proxy_core::config::{ConfigDuration, LocalCaConfig, LocalCaProfileConfig};
+        let database = Arc::new(Database::connect_for_test().await.unwrap());
+        let offering = LocalCaConfig {
+            profiles: [(
+                "classic".to_string(),
+                LocalCaProfileConfig {
+                    description: "90 days".into(),
+                    leaf_validity: ConfigDuration::from_days(90),
+                },
+            )]
+            .into(),
+            ..LocalCaConfig::default()
+        };
+        let ca = acme_proxy_signer::local_ca::LocalCa::generate_in_memory_offering(
+            &offering,
+            database.clone(),
+        )
+        .unwrap();
+        let endpoint = endpoint_with(&database, ChallengeRegistry::default(), Arc::new(ca));
+        let jobs = acme_proxy_jobs::testutil::idle_job_queue(database.clone());
+        let account = listener_account(&database, "default", &spki(), None)
+            .await
+            .unwrap();
+
+        let error = submit_listener_order(
+            &database,
+            &jobs,
+            &endpoint,
+            &account,
+            vec![Identifier::dns("acme.example.test")],
+            Some("shortlived"),
+            &csr(&["acme.example.test"]),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, ListenerOrderError::Refused(_)), "{error}");
+        assert!(
+            Order::find_by_account(account.id, &database)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

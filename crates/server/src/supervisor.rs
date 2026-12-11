@@ -76,7 +76,11 @@ pub(super) async fn supervise_reloads(
             },
             swap = swaps.recv() => match swap {
                 Some(listener) => {
-                    swap_tls(&config, &cells, listener);
+                    let handle = match listener {
+                        crate::listener_cert::Listener::Acme => &cells.acme,
+                        crate::listener_cert::Listener::Admin => &cells.admin,
+                    };
+                    swap_tls(&config, handle, listener);
                     continue;
                 }
                 None if reloading => {
@@ -104,12 +108,17 @@ pub(super) async fn supervise_reloads(
 }
 
 /// Rebuilds one listener's TLS from its files under the current
-/// configuration, and publishes it. A failure keeps what is served.
-fn swap_tls(config: &Config, cells: &Cells, listener: crate::listener_cert::Listener) {
+/// configuration, and publishes it to `handle`. A failure keeps what is
+/// served.
+fn swap_tls(
+    config: &Config,
+    handle: &acme_proxy_net::listener::ListenerHandle,
+    listener: crate::listener_cert::Listener,
+) {
     use crate::listener_cert::Listener;
-    let (built, handle) = match listener {
-        Listener::Acme => (super::generation::acme_tls(config), &cells.acme),
-        Listener::Admin => (super::generation::admin_tls(config), &cells.admin),
+    let built = match listener {
+        Listener::Acme => super::generation::acme_tls(config),
+        Listener::Admin => super::generation::admin_tls(config),
     };
     match built {
         Ok(settings) => {
@@ -261,5 +270,37 @@ async fn reload_once(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::listener_cert::Listener;
+    use crate::listener_cert::tests::Events;
+
+    /// A renewed certificate is published to its listener; a pair that does
+    /// not load is reported and publishes nothing, so the listener keeps
+    /// serving the one it had.
+    #[tokio::test]
+    async fn a_swap_publishes_a_pair_that_loads_and_reports_one_that_does_not() {
+        let events = Events::default();
+        let _recording = events.install();
+        let dir = acme_proxy_core::testutil::TempDir::new("swap");
+        let mut config = Config::default();
+        config.server.base_url = "https://localhost".into();
+        config.server.tls.enabled = true;
+        config.server.tls.cert_path = dir.join("server.pem").display().to_string();
+        config.server.tls.key_path = dir.join("server.key").display().to_string();
+        let (_socket, handle) = acme_proxy_net::listener::spawn("acme", None, None);
+
+        swap_tls(&config, &handle, Listener::Acme);
+        assert_eq!(events.count("tls_cert_reloaded"), 1);
+
+        let other_key = acme_proxy_net::tls::generate_listener_key().unwrap();
+        std::fs::write(&config.server.tls.key_path, other_key).unwrap();
+        swap_tls(&config, &handle, Listener::Acme);
+        assert_eq!(events.count("tls_cert_reload_failed"), 1);
+        assert_eq!(events.count("tls_cert_reloaded"), 1);
     }
 }
