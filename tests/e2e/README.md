@@ -114,10 +114,11 @@ context, and `tests/e2e/.dockerignore` now keeps `netbox-mock/target`
 (128 MB, and `COPY`ed into the image twice) out of a context that eight of the
 builds from this directory ship. Every stage in every Containerfile under
 this directory (and the root one) is `FROM debian:trixie-slim` on purpose —
-but for `proxy.Containerfile`, a layer over the root one — with no
+`proxy.Containerfile` included, which restates the root runtime stage and only
+copies the binary from it — with no
 upstream language images and no third-party images — keep it that way rather
 than reaching for `rust:*`/`golang:*`/`alpine:*`/`lukemathwalker/cargo-chef:*`
-in a future edit. Four of the nine install their tool from source/tarball
+in a future edit. Four of the ten install their tool from source/tarball
 instead of `apt` because trixie has no usable package:
 `rustc`/`cargo` (1.85 main / 1.94 backports, below this crate's
 `rust-version = "1.97"` MSRV) come from `rustup`; Go (trixie's `golang-go` is
@@ -279,9 +280,10 @@ the same Go tarball.
   names in alias mode hold two values at one name with one propagation wait,
   that a credential in the server's environment never reaches the script,
   and that a refusing script fails the order with its own words.
-  `nsupdate` is why `acme-proxy-e2e` is `acme-proxy-base-e2e` (the published
-  image) plus `proxy.Containerfile`: a script hook runs inside the server's
-  container, and the released image carries no DNS tooling.
+  `nsupdate` is why `acme-proxy-e2e` is built from `proxy.Containerfile`, the
+  binary of `acme-proxy-base-e2e` (the published image) on the same runtime
+  plus `bind9-dnsutils`: a script hook runs inside the server's container, and
+  the released image carries no DNS tooling.
 - **`ari.rs`** — `GET /renewalInfo/{certID}` (RFC 9773): a real certificate
   is issued, its serial extracted with `openssl`, and the resulting ARI URL
   is checked for a `suggestedWindow`.

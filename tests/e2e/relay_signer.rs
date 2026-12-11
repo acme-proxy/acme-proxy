@@ -471,20 +471,37 @@ async fn require_issued(lab: &Lab, (success, out, err): (bool, String, String)) 
 
 /// The script's call log, one `action name value` per line.
 async fn script_calls(lab: &Lab) -> Vec<Vec<String>> {
-    let (_, out, _) = lab
+    let (ok, out, err) = lab
         .exec_in_with_output(&lab.proxy, "cat /tmp/dns01-calls.log")
         .await;
+    assert!(ok, "the script never ran: {err}");
     out.lines()
         .map(|line| line.split(' ').map(str::to_string).collect())
         .collect()
 }
 
 /// What the lab's nameserver serves at `name` now.
+///
+/// Empty only for an answer that says so — `NOERROR` with no record, or
+/// `NXDOMAIN` — never for a `dig` that failed or a zone that did not load,
+/// which would otherwise read as "the record is gone".
 async fn txt_at(lab: &Lab, name: &str) -> String {
-    let (_, out, _) = lab
-        .exec_in_with_output(&lab.dns, &format!("dig +short TXT {name} @127.0.0.1"))
+    let (ok, out, err) = lab
+        .exec_in_with_output(
+            &lab.dns,
+            &format!("dig +noall +comments +answer TXT {name} @127.0.0.1"),
+        )
         .await;
-    out.trim().to_string()
+    assert!(ok, "dig failed: {err}");
+    assert!(
+        out.contains("status: NOERROR") || out.contains("status: NXDOMAIN"),
+        "the nameserver did not answer for {name}: {out}"
+    );
+    out.lines()
+        .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
+        .filter_map(|line| line.split_once("TXT").map(|(_, value)| value.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The `script` DNS provider, end to end: the server runs an operator's
@@ -509,12 +526,19 @@ async fn test_relay_signer_dns_01_script() {
         "the upstream never resolved the record the script published"
     );
 
+    // One publish and one retraction per attempt; a retried job adds a pair,
+    // never an unmatched publish.
     let calls = script_calls(&lab).await;
-    assert_eq!(calls.len(), 2, "one publish, one retraction: {calls:?}");
-    assert_eq!(calls[0][0], "upsert");
-    assert_eq!(calls[1][0], "delete");
-    assert_eq!(calls[0][1], "_acme-challenge.signer-script.lab.");
-    assert_eq!(calls[0][1..], calls[1][1..], "the same record both times");
+    assert!(
+        !calls.is_empty() && calls.len() % 2 == 0,
+        "publish/retract pairs: {calls:?}"
+    );
+    for pair in calls.chunks(2) {
+        assert_eq!(pair[0][0], "upsert", "{calls:?}");
+        assert_eq!(pair[1][0], "delete", "{calls:?}");
+        assert_eq!(pair[0][1], "_acme-challenge.signer-script.lab.");
+        assert_eq!(pair[0][1..], pair[1][1..], "the same record both times");
+    }
     assert_eq!(txt_at(&lab, "_acme-challenge.signer-script.lab").await, "");
 }
 
