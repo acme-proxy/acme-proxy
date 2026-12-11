@@ -19,7 +19,7 @@ use acme_proxy_core::config::LinodeConfig;
 use acme_proxy_net::http_client::Outbound;
 
 use super::api::{self, ApiClient, MAX_PAGES, Secret};
-use super::{DnsUpdater, check_in_zone, relative_name, txt_eq, zone_name};
+use super::{DnsUpdater, bare, check_in_zone, relative_name, txt_eq, zone_name};
 
 const API_BASE: &str = "https://api.linode.com/v4";
 const PAGE_SIZE: u32 = 500;
@@ -116,6 +116,7 @@ impl DnsUpdater for LinodeUpdater {
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let relative = relative_name(&self.zone, &name);
+        let full = bare(&name);
         let mut ids = Vec::new();
         for page in 1..=MAX_PAGES {
             let mut url = api::url_with(&self.records, &[])?;
@@ -128,9 +129,12 @@ impl DnsUpdater for LinodeUpdater {
                 .ok_or_else(|| format!("{url} named no `data` array"))?;
             for record in listed {
                 let ours = record["type"] == "TXT"
-                    && record["name"]
-                        .as_str()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&relative))
+                    // Relative is what Linode takes; its reference does not say
+                    // what it lists, so the full name counts too.
+                    && record["name"].as_str().is_some_and(|name| {
+                        name.eq_ignore_ascii_case(&relative)
+                            || name.trim_end_matches('.').eq_ignore_ascii_case(&full)
+                    })
                     && record["target"]
                         .as_str()
                         .is_some_and(|target| txt_eq(target, value));
@@ -245,10 +249,12 @@ mod tests {
                 json!([
                     {"id": 4, "type": "CNAME", "name": "_acme-challenge", "target": "digest"},
                     {"id": 5, "type": "TXT", "name": "_ACME-challenge", "target": "\"digest\""},
+                    {"id": 6, "type": "TXT", "name": "_acme-challenge.example.com", "target": "digest"},
                 ]),
                 2,
                 2,
             ),
+            canned(200, json!({})),
             canned(200, json!({})),
             canned(200, json!({})),
         ])
@@ -261,7 +267,8 @@ mod tests {
         );
         assert_eq!(targets[2], "DELETE /v4/domains/1234/records/1");
         assert_eq!(targets[3], "DELETE /v4/domains/1234/records/5");
-        assert_eq!(targets.len(), 4);
+        assert_eq!(targets[4], "DELETE /v4/domains/1234/records/6");
+        assert_eq!(targets.len(), 5);
     }
 
     #[tokio::test]

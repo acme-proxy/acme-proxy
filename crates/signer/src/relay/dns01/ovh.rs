@@ -196,10 +196,11 @@ impl DnsUpdater for OvhUpdater {
 
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
+        let relative = relative_name(&self.zone, &name);
         let mut url = self.zone_url(&["record"])?;
         url.query_pairs_mut()
             .append_pair("fieldType", "TXT")
-            .append_pair("subDomain", &relative_name(&self.zone, &name));
+            .append_pair("subDomain", &relative);
         let listed = self.call(Method::GET, &url, None).await?;
         let ids = listed
             .as_array()
@@ -218,10 +219,16 @@ impl DnsUpdater for OvhUpdater {
                 .to_string();
             let record_url = self.zone_url(&["record", &id])?;
             let record = self.call(Method::GET, &record_url, None).await?;
-            if record["target"]
-                .as_str()
-                .is_some_and(|target| txt_eq(target, value))
-            {
+            // The listing's filters are `like`/`ilike`, not equality — and
+            // `_` is a `like` wildcard — so each record is checked in full.
+            let ours = record["fieldType"] == "TXT"
+                && record["subDomain"]
+                    .as_str()
+                    .is_some_and(|sub| sub.eq_ignore_ascii_case(&relative))
+                && record["target"]
+                    .as_str()
+                    .is_some_and(|target| txt_eq(target, value));
+            if ours {
                 self.call(Method::DELETE, &record_url, None).await?;
                 deleted = true;
             }
@@ -414,12 +421,20 @@ mod tests {
     /// one refresh after.
     #[tokio::test]
     async fn a_retraction_reads_each_record_and_deletes_its_own() {
+        let record = |id: u64, sub: &str, target: &str| {
+            canned(
+                200,
+                json!({"id": id, "fieldType": "TXT", "subDomain": sub, "target": target}),
+            )
+        };
         let stub = Stub::start(vec![
             time(),
-            canned(200, json!([11, 12])),
-            canned(200, json!({"id": 11, "target": "theirs"})),
-            canned(200, json!({"id": 12, "target": "\"digest\""})),
+            canned(200, json!([11, 12, 13])),
+            record(11, "_acme-challenge", "theirs"),
+            record(12, "_acme-challenge", "\"digest\""),
             canned(200, Value::Null),
+            // `_` matched `x` under `like`: the same value, at another name.
+            record(13, "xacme-challenge", "digest"),
             canned(200, Value::Null),
         ])
         .await;
@@ -431,6 +446,7 @@ mod tests {
                 "GET /1.0/domain/zone/example.com/record/11",
                 "GET /1.0/domain/zone/example.com/record/12",
                 "DELETE /1.0/domain/zone/example.com/record/12",
+                "GET /1.0/domain/zone/example.com/record/13",
                 "POST /1.0/domain/zone/example.com/refresh",
             ]
         );

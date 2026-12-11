@@ -182,8 +182,14 @@ impl CloudflareUpdater {
                         format!("{url} returned an unreadable record: {error}")
                     })?);
             }
-            let total_pages = answer["result_info"]["total_pages"].as_u64().unwrap_or(1);
-            if listed.is_empty() || u64::from(page) >= total_pages {
+            // `total_pages` is in the reference's example but not its schema,
+            // and absent under cursor paging: without it, a short page is the
+            // last.
+            let last = match answer["result_info"]["total_pages"].as_u64() {
+                Some(total_pages) => u64::from(page) >= total_pages,
+                None => listed.len() < PAGE_SIZE as usize,
+            };
+            if listed.is_empty() || last {
                 return Ok(records);
             }
         }
@@ -534,6 +540,29 @@ mod tests {
             targets[2],
             format!("DELETE /client/v4/zones/{ZONE_ID}/dns_records/rec-3")
         );
+    }
+
+    /// A listing that names no page count is walked until a page comes back
+    /// short.
+    #[tokio::test]
+    async fn a_listing_without_a_page_count_is_walked_to_a_short_page() {
+        let full: Vec<Value> = (0..PAGE_SIZE)
+            .map(|n| json!({"id": format!("other-{n}"), "content": "theirs"}))
+            .collect();
+        let stub = Stub::start(vec![
+            ok(json!(full)),
+            ok(json!([{"id": "rec-1", "content": "digest"}])),
+            ok(json!({"id": "rec-1"})),
+        ])
+        .await;
+        updater(&stub)
+            .await
+            .delete_txt(NAME, "digest")
+            .await
+            .unwrap();
+        let targets = stub.targets();
+        assert_eq!(targets.len(), 3, "{targets:?}");
+        assert!(targets[1].ends_with("page=2"), "{}", targets[1]);
     }
 
     #[tokio::test]

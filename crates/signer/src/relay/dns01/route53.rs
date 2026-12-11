@@ -231,7 +231,9 @@ impl Route53Updater {
 
     /// Submits one change batch; the change id on success.
     async fn submit(&self, fqdn: &str, changes: &[Change<'_>]) -> Result<String, Refusal> {
-        let path = format!("/hostedzone/{}/rrset", self.hosted_zone_id);
+        // With the trailing slash, as the API reference's request syntax and
+        // AWS's own SDKs spell it (the reference's examples omit it).
+        let path = format!("/hostedzone/{}/rrset/", self.hosted_zone_id);
         let (url, answer) = self
             .call(Method::POST, &path, &[], Some(change_batch(fqdn, changes)))
             .await
@@ -430,7 +432,14 @@ fn refusal(answer: &Response) -> Refusal {
     Refusal {
         retry: matches!(
             code,
-            Some("InvalidChangeBatch" | "PriorRequestNotComplete" | "Throttling")
+            // `ThrottlingException` is the documented code; `Throttling` is what
+            // older answers and AWS's SDKs also retry on.
+            Some(
+                "InvalidChangeBatch"
+                    | "PriorRequestNotComplete"
+                    | "Throttling"
+                    | "ThrottlingException"
+            )
         ),
         message,
     }
@@ -759,7 +768,7 @@ mod tests {
         );
         assert_eq!(
             seen[1].target(),
-            "POST /2013-04-01/hostedzone/Z0123456789ABC/rrset"
+            "POST /2013-04-01/hostedzone/Z0123456789ABC/rrset/"
         );
         let body = &seen[1].body;
         assert!(body.contains("<Action>CREATE</Action>"), "{body}");
@@ -867,6 +876,30 @@ mod tests {
     }
 
     /// A refusal no read can fix is reported at once.
+    /// The codes Route 53 documents as "try again" are retried; the rest are
+    /// reported at once.
+    #[test]
+    fn only_the_transient_refusals_are_retried() {
+        let answer = |code: &str| Response {
+            status: hyper::StatusCode::BAD_REQUEST,
+            body: format!(
+                "<ErrorResponse><Error><Type>Sender</Type><Code>{code}</Code>\
+                 <Message>m</Message></Error></ErrorResponse>"
+            )
+            .into(),
+        };
+        for code in [
+            "ThrottlingException",
+            "Throttling",
+            "PriorRequestNotComplete",
+        ] {
+            assert!(refusal(&answer(code)).retry, "{code}");
+        }
+        for code in ["InvalidInput", "NoSuchHostedZone", "AccessDenied"] {
+            assert!(!refusal(&answer(code)).retry, "{code}");
+        }
+    }
+
     #[tokio::test]
     async fn an_access_refusal_is_not_retried() {
         let stub = Stub::start(vec![

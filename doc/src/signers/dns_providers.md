@@ -248,15 +248,18 @@ The hosted zone's DNS name, e.g. `example.com`.
 ## `google`
 
 Google Cloud DNS, as a service account. Create the account, grant it
-`roles/dns.admin` on the project (Cloud DNS has no narrower role that can write
-records), and download a JSON key for it. Prefer a project that holds only DNS
-zones, since the role reaches every zone in the project.
+`roles/dns.editor` — which can change records but not create, delete or share
+zones — on the managed zone itself rather than the project, and download a
+JSON key for it. Cloud DNS grants roles per zone, so the account then reaches
+that zone alone.
 
 The key file is read and its key checked at startup; nothing is contacted until
 a record is first published. Its `token_uri` is ignored: tokens always come
 from `https://oauth2.googleapis.com/token`, so a key file cannot send the
 account's signed assertion elsewhere. After each publish the relay waits for
-Cloud DNS to report the change `done`, before the propagation delay.
+Cloud DNS to report the change `done`, before the propagation delay. `done`
+means the update was sent to Cloud DNS's nameservers, not that every one of
+them serves it yet, so keep a propagation delay here too.
 
 ### `[signer.relay.dns01.google]`
 

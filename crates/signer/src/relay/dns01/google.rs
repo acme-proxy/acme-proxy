@@ -24,8 +24,10 @@
 //! value another worker added in between is never lost, the change is read
 //! again and retried, a bounded number of times. Values are stored quoted.
 //!
-//! A change is `pending` until Cloud DNS has applied it;
-//! [`DnsUpdater::await_applied`] polls it until `done`.
+//! A change is `pending` until Cloud DNS has sent it to its nameservers;
+//! [`DnsUpdater::await_applied`] polls it until `done`. Google documents
+//! `done` as sent, not yet necessarily served, so the propagation delay still
+//! has work to do after it.
 //!
 //! Application Default Credentials (the metadata server, workload identity)
 //! are not supported: a key file is the one credential this reads.
