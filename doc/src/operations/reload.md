@@ -16,7 +16,10 @@ port it answers it.
 A reload is a rebuild and a swap, not a patch. Both routers, every profile's
 filter chain and challenge registry, the notification backends, the job
 registry and both TLS acceptors are constructed fresh from the file on disk —
-and only once every one of them has succeeded is any of it published.
+and only once every one of them has succeeded is any of it published. The
+[drop-in directory](../configuration/reference.md#splitting-the-configuration)
+is listed again too, so a file added to it or removed from it takes effect on
+the reload.
 
 ## All or nothing
 

@@ -109,7 +109,7 @@ A handler carrying `#[instrument]` reports far lower coverage than it has; check
 
 ## Configuration
 
-`Config::load()` (`crates/core/src/config/`) layers built-in defaults → an optional `config.toml` (`ACME_PROXY_CONFIG` points elsewhere; `config.toml.example` shows every key) → `ACME_PROXY_*` environment variables, with `__` between nested keys. Global `[signer]`/`[filter]`/`[challenge]`/`[eab]`/`[order]`/`[ipam]`/`[notify]`/`[meta]` are the base each profile overlays **key by key**; arrays replace wholesale. Adding a key is a recipe in `doc/src/dev/contributing.md`. The traps:
+`Config::load()` (`crates/core/src/config/`) layers built-in defaults → an optional `config.toml` (`ACME_PROXY_CONFIG` points elsewhere; `config.toml.example` shows every key) → the `*.toml` drop-ins of `config.d/` (`ACME_PROXY_CONFIG_DIR`), in file-name order, later wins → `ACME_PROXY_*` environment variables, with `__` between nested keys. Global `[signer]`/`[filter]`/`[challenge]`/`[eab]`/`[order]`/`[ipam]`/`[notify]`/`[meta]` are the base each profile overlays **key by key**; arrays replace wholesale. Adding a key is a recipe in `doc/src/dev/contributing.md`. The traps:
 
 - **Every list field carries `#[serde(deserialize_with = "string_list")]`**: it splits a comma-separated environment variable, at any depth, and reads the empty string as `[]`. There is no list-key registry; `every_list_field_reads_a_comma_separated_string` refuses a field without it.
 - The environment source pins **`prefix_separator("_")`**; without it every `ACME_PROXY_*` variable is ignored.

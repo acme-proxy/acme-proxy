@@ -45,6 +45,10 @@ ACME_PROXY_CONFIG=/etc/acme-proxy/config.toml acme-proxy serve
 configuration file is not an error: the server falls back to defaults, which is
 why an environment-only deployment works.
 
+The configuration may also be split across several files in a `config.d/`
+directory (or `ACME_PROXY_CONFIG_DIR`); see [Splitting the
+configuration](../configuration/reference.md#splitting-the-configuration).
+
 Individual keys can also be overridden with `ACME_PROXY_*` environment
 variables; see the [Configuration Reference](../configuration/reference.md).
 

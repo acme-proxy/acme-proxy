@@ -1,8 +1,9 @@
 //! The configuration: one [`Config`], loaded once by [`Config::load`] and
 //! rebuilt on every reload.
 //!
-//! Three layers, lowest first: the compiled defaults (each section's
+//! Four layers, lowest first: the compiled defaults (each section's
 //! `Default`), an optional TOML file (`config.toml`, or `ACME_PROXY_CONFIG`),
+//! the drop-in files of a directory (`config.d/`, or `ACME_PROXY_CONFIG_DIR`),
 //! and `ACME_PROXY_*` environment variables with `__` between nested keys.
 //! [`Config::resolve_profiles`] then builds each `[profiles.<name>]` endpoint
 //! by overlaying it on the global sections in `PROFILE_SECTIONS`, **key by
@@ -21,8 +22,15 @@
 //!   name — an unknown key is otherwise dropped silently.
 //! - **A test that calls `Config::load` holds [`ENV_LOCK`]**: the environment
 //!   is process-wide.
+//! - **Drop-ins are organisational, never scoped**: every `*.toml` directly in
+//!   the directory is one more source over the whole tree, applied in file-name
+//!   order, so a later file wins a key two of them set. The order is byte order
+//!   of the name — what `ls` shows under `LC_ALL=C` — and `drop_in_files` is
+//!   the only place that decides it. A reload calls `Config::load` again, so it
+//!   re-reads the directory too.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -203,10 +211,17 @@ impl Config {
             .separator("__")
             .try_parsing(true);
 
-        let built = ::config::Config::builder()
-            .add_source(::config::File::with_name(&path).required(false))
-            .add_source(environment)
-            .build()?;
+        let mut builder = ::config::Config::builder()
+            .add_source(::config::File::with_name(&path).required(false));
+        let explicit_dir = std::env::var("ACME_PROXY_CONFIG_DIR")
+            .ok()
+            .filter(|dir| !dir.is_empty());
+        for file in drop_in_files(explicit_dir.as_deref())? {
+            builder = builder.add_source(
+                ::config::File::from(file.as_path()).format(::config::FileFormat::Toml),
+            );
+        }
+        let built = builder.add_source(environment).build()?;
 
         let mut config: Config = built.clone().try_deserialize()?;
         config.raw = Some(built);
@@ -299,6 +314,61 @@ impl Config {
             self.server.base_url
         )
     }
+}
+
+/// The default drop-in directory, relative to the working directory like the
+/// default `config.toml`.
+const DEFAULT_DROP_IN_DIR: &str = "config.d";
+
+/// The drop-in files to layer over the configuration file, in the order they
+/// apply.
+///
+/// `explicit` is `ACME_PROXY_CONFIG_DIR`. The default directory may be absent,
+/// as the default file may; a directory the operator *named* must exist, since
+/// serving the compiled defaults in place of a mistyped path would be worse
+/// than refusing to start.
+///
+/// Only regular files (a symlink counts by its target) directly inside it
+/// whose name ends in `.toml` and does not start with `.` — so an editor's
+/// backup or swap file, a `.disabled` rename and a subdirectory are all
+/// skipped. Sorted by name as bytes: the order must not depend on the locale
+/// or on what `read_dir` happens to return.
+fn drop_in_files(explicit: Option<&str>) -> Result<Vec<PathBuf>, ::config::ConfigError> {
+    let dir = Path::new(explicit.unwrap_or(DEFAULT_DROP_IN_DIR));
+    let unreadable = |error: std::io::Error| {
+        ::config::ConfigError::Message(format!(
+            "configuration directory {}: {error}",
+            dir.display()
+        ))
+    };
+
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if explicit.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(unreadable(error)),
+    };
+
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(unreadable)?.path();
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if name.as_encoded_bytes().starts_with(b".")
+            || path.extension().is_none_or(|extension| extension != "toml")
+        {
+            continue;
+        }
+        // `fs::metadata` follows a symlink; a dangling one is an error, not
+        // a file to skip, since it is plainly meant to be read.
+        if std::fs::metadata(&path).map_err(unreadable)?.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    Ok(files)
 }
 
 /// A value's table, or an empty one for anything else (including absent).
@@ -1589,5 +1659,186 @@ mod tests {
             "list fields without `deserialize_with = \"string_list\"`:\n{}",
             missing.join("\n")
         );
+    }
+
+    // ---- The drop-in directory ----
+
+    /// A configuration file and a drop-in directory beside it, both optional.
+    struct DropIns {
+        dir: crate::testutil::TempDir,
+    }
+
+    impl DropIns {
+        fn new(main: Option<&str>, drop_ins: &[(&str, &str)]) -> Self {
+            let dir = crate::testutil::TempDir::new("cfgd");
+            if let Some(body) = main {
+                dir.write("config.toml", body);
+            }
+            std::fs::create_dir(dir.join("config.d")).unwrap();
+            for (name, body) in drop_ins {
+                dir.write(&format!("config.d/{name}"), body);
+            }
+            Self { dir }
+        }
+
+        fn drop_in_dir(&self) -> PathBuf {
+            self.dir.join("config.d")
+        }
+
+        /// `Config::load` over both, with `extra` environment on top.
+        fn load(&self, extra: &[(&str, &str)]) -> Result<Config, ::config::ConfigError> {
+            let main = self.dir.join("config").to_string_lossy().into_owned();
+            let drop_ins = self.drop_in_dir().to_string_lossy().into_owned();
+            let mut vars = vec![
+                ("ACME_PROXY_CONFIG", main.as_str()),
+                ("ACME_PROXY_CONFIG_DIR", drop_ins.as_str()),
+            ];
+            vars.extend_from_slice(extra);
+            let _guard = EnvGuard::new(&vars);
+            Config::load()
+        }
+    }
+
+    #[test]
+    fn profiles_split_across_drop_ins_all_mount() {
+        let files = DropIns::new(
+            None,
+            &[
+                ("10-le.toml", "[profiles.le]\n"),
+                ("20-internal.toml", "[profiles.internal]\n"),
+            ],
+        );
+        let config = files.load(&[]).unwrap();
+        let names: Vec<_> = config
+            .resolve_profiles()
+            .unwrap()
+            .into_iter()
+            .map(|profile| profile.name)
+            .collect();
+        assert_eq!(names, ["internal", "le"]);
+    }
+
+    /// A drop-in is not scoped: it merges into the same tree, key by key, and
+    /// wins a key the file also sets.
+    #[test]
+    fn a_drop_in_merges_over_the_configuration_file_key_by_key() {
+        let files = DropIns::new(
+            Some(
+                "[server]\nbase_url = \"https://file.example.test\"\n\
+                 bind_address = \"127.0.0.1:4000\"\n",
+            ),
+            &[(
+                "server.toml",
+                "[server]\nbase_url = \"https://drop-in.example.test\"\n",
+            )],
+        );
+        let config = files.load(&[]).unwrap();
+        assert_eq!(config.server.base_url, "https://drop-in.example.test");
+        assert_eq!(config.server.bind_address, "127.0.0.1:4000");
+    }
+
+    /// Byte order of the name decides: `10-` before `20-`, and an uppercase
+    /// letter before a lowercase one whatever the locale says.
+    #[test]
+    fn drop_ins_apply_in_file_name_order_and_replace_arrays_whole() {
+        let files = DropIns::new(
+            None,
+            &[
+                ("20-late.toml", "[challenge]\nenabled = [\"dns-01\"]\n"),
+                (
+                    "10-early.toml",
+                    "[challenge]\nenabled = [\"http-01\", \"tls-alpn-01\"]\n",
+                ),
+                ("B.toml", "[nonce]\nttl_seconds = 1\n"),
+                ("a.toml", "[nonce]\nttl_seconds = 2\n"),
+            ],
+        );
+        let config = files.load(&[]).unwrap();
+        assert_eq!(config.challenge.enabled, ["dns-01"]);
+        assert_eq!(config.nonce.ttl_seconds, 2);
+    }
+
+    #[test]
+    fn the_environment_beats_a_drop_in() {
+        let files = DropIns::new(
+            None,
+            &[(
+                "server.toml",
+                "[server]\nbase_url = \"https://drop-in.example.test\"\n",
+            )],
+        );
+        let config = files
+            .load(&[("ACME_PROXY_SERVER__BASE_URL", "https://env.example.test")])
+            .unwrap();
+        assert_eq!(config.server.base_url, "https://env.example.test");
+    }
+
+    #[test]
+    fn only_visible_toml_files_directly_inside_are_read() {
+        let poison = "this is not toml = = =";
+        let files = DropIns::new(
+            None,
+            &[
+                ("x.conf", poison),
+                (".hidden.toml", poison),
+                ("server.toml~", poison),
+                ("server.toml.disabled", poison),
+                ("ok.toml", "[nonce]\nttl_seconds = 7\n"),
+            ],
+        );
+        std::fs::create_dir(files.drop_in_dir().join("sub.toml")).unwrap();
+        std::fs::write(files.drop_in_dir().join("sub.toml/inner.toml"), poison).unwrap();
+
+        let found = drop_in_files(Some(files.drop_in_dir().to_str().unwrap())).unwrap();
+        assert_eq!(found, [files.drop_in_dir().join("ok.toml")]);
+        assert_eq!(files.load(&[]).unwrap().nonce.ttl_seconds, 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_drop_in_is_read_and_a_dangling_one_refused() {
+        let files = DropIns::new(None, &[]);
+        let target = files
+            .dir
+            .write("elsewhere.toml", "[nonce]\nttl_seconds = 9\n");
+        std::os::unix::fs::symlink(&target, files.drop_in_dir().join("link.toml")).unwrap();
+        assert_eq!(files.load(&[]).unwrap().nonce.ttl_seconds, 9);
+
+        std::os::unix::fs::symlink(
+            files.dir.join("missing.toml"),
+            files.drop_in_dir().join("dangling.toml"),
+        )
+        .unwrap();
+        let error = files.load(&[]).unwrap_err().to_string();
+        assert!(error.contains("configuration directory"), "{error}");
+    }
+
+    #[test]
+    fn a_malformed_drop_in_fails_the_load() {
+        let files = DropIns::new(None, &[("bad.toml", "[server\n")]);
+        let error = files.load(&[]).unwrap_err().to_string();
+        assert!(error.contains("bad.toml"), "{error}");
+    }
+
+    /// An absent default directory is as harmless as an absent `config.toml`;
+    /// one the operator named must exist and be a directory.
+    #[test]
+    fn only_a_named_drop_in_directory_must_exist() {
+        let dir = crate::testutil::TempDir::new("cfgd-missing");
+
+        // The unit tests run in the crate directory, which has no `config.d`.
+        assert_eq!(drop_in_files(None).unwrap(), Vec::<PathBuf>::new());
+
+        let missing = dir.join("nope");
+        let error = drop_in_files(Some(missing.to_str().unwrap()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(missing.to_str().unwrap()), "{error}");
+
+        let file = dir.write("not-a-dir", "");
+        let error = drop_in_files(Some(file.to_str().unwrap()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not-a-dir"), "{error}");
     }
 }

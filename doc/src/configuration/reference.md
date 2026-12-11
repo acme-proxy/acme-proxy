@@ -15,9 +15,47 @@ Sources are layered, lowest precedence first:
 2. **A configuration file** — `config.toml` in the working directory, or the
    path in `ACME_PROXY_CONFIG` (the extension may be omitted, in which case the
    format is inferred). A missing file is not an error.
-3. **`ACME_PROXY_*` environment variables** — `__` separates nested keys, a
+3. **Drop-in files** — every `*.toml` file directly inside `config.d/` in the
+   working directory, or in the directory `ACME_PROXY_CONFIG_DIR` names. See
+   [Splitting the configuration](#splitting-the-configuration) below.
+4. **`ACME_PROXY_*` environment variables** — `__` separates nested keys, a
    single `_` separates the prefix. `server.tls.enabled` is
    `ACME_PROXY_SERVER__TLS__ENABLED`.
+
+### Splitting the configuration
+
+A drop-in file is read exactly as if its contents were part of `config.toml`.
+It may hold any section, and several files may add to the same one. A common
+layout keeps one profile per file:
+
+```text
+/etc/acme-proxy/
+├── config.toml               # [database], [server], [admin], …
+└── conf.d/
+    ├── 10-signer.toml        # [signer] shared by every profile
+    ├── 20-profile-le.toml    # [profiles.le]
+    └── 20-profile-lab.toml   # [profiles.lab]
+```
+
+with `ACME_PROXY_CONFIG_DIR=/etc/acme-proxy/conf.d`. The rules:
+
+- **The files apply in order of their names**, compared byte by byte, as
+  `LC_ALL=C ls` lists them. A numeric prefix such as `10-` makes the order
+  explicit.
+- **A later file wins.** Tables merge key by key, so two files may each set
+  different keys of `[server]`. A key set twice takes the later value, and an
+  array is replaced whole, never extended. The drop-ins win over
+  `config.toml`, and the environment wins over both.
+- **Only `*.toml` files directly inside the directory are read.** A
+  subdirectory, a name starting with `.`, and any other extension (`.toml~`,
+  `.toml.disabled`) are skipped, so renaming a file is how to set it aside. A
+  symbolic link is read through to its target.
+- **The default `config.d/` may be absent; a directory named by
+  `ACME_PROXY_CONFIG_DIR` may not.** A named directory that is missing, or is
+  not a directory, stops the server at startup with its path, rather than
+  letting it serve the defaults. An empty directory is fine.
+- **A file that does not parse is an error naming that file**, at startup and
+  on a [reload](../operations/reload.md), which reads the directory again.
 
 `config.toml.example` in the repository is the annotated companion to this page:
 it lists every key with its default and its environment variable name in

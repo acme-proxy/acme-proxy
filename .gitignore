@@ -6,6 +6,7 @@
 /doc/site/
 /lcov.info
 /config.toml
+/config.d/
 /prompt.md
 /sqlite.db*
 /ca.pem

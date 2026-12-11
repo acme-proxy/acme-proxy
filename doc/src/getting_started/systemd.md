@@ -32,6 +32,7 @@ Below is an example `systemd` service file that runs `acme-proxy` securely.
    # Configuration. The extension may be omitted, in which case the format
    # is inferred.
    Environment="ACME_PROXY_CONFIG=/etc/acme-proxy/config.toml"
+   Environment="ACME_PROXY_CONFIG_DIR=/etc/acme-proxy/conf.d"
    Environment="ACME_PROXY_DATABASE__URL=sqlite:///var/lib/acme-proxy/acme.db"
 
    # Security / Sandboxing
@@ -56,6 +57,14 @@ do: `signer.local_ca.cert_path` (`ca.pem`), `key_path` (`ca.key`), `crl_path`
 directory, as are `server.tls.cert_path` / `key_path` if you enable TLS.
 If you set any of them to an absolute path, add that path to `ReadWritePaths`
 too.
+
+`ACME_PROXY_CONFIG_DIR` is needed for the same reason: the default drop-in
+directory, `config.d/`, is relative to the working directory, which here is the
+data directory. Once named, the directory must exist, so create it even while
+it is empty (`install -d /etc/acme-proxy/conf.d`), or drop the line. Any name
+will do. `ProtectSystem=strict` leaves `/etc` readable, so nothing else
+changes. See [Splitting the
+configuration](../configuration/reference.md#splitting-the-configuration).
 
    > `acme-proxy` shuts down gracefully on `SIGTERM` (and on Ctrl+C when run in
    > a terminal), so `systemctl restart` and `systemctl stop` let in-flight
