@@ -658,3 +658,164 @@ async fn test_relay_signer_dns_01_script_failure() {
         "the upstream validated a record that was never published"
     );
 }
+
+/// `rfc2136.tsig_key_secret_file`: the TSIG secret read from a file (with the
+/// trailing newline an editor leaves) signs the update as the inline key does.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_tsig_secret_from_a_file() {
+    let lab = Lab::new_with_upstream_and_files(
+        vec![
+            ("ACME_PROXY_SIGNER__BACKEND", "relay"),
+            ("ACME_PROXY_SIGNER__RELAY__DIRECTORY_URL", "UPSTREAM_URL"),
+            (
+                "ACME_PROXY_SIGNER__RELAY__ACCOUNT_KEY_PATH",
+                "/tmp/upstream_account.key",
+            ),
+            ("ACME_PROXY_SIGNER__RELAY__CHALLENGE_STRATEGY", "dns01"),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER",
+                "DNS_SERVER_HOST:53",
+            ),
+            ("ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE", "lab."),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME",
+                "tsig-key.",
+            ),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE",
+                "/data/tsig.secret",
+            ),
+            ("ACME_PROXY_SIGNER__RELAY__POLL_INTERVAL", "500ms"),
+            ("ACME_PROXY_SIGNER__RELAY__POLL_TIMEOUT", "60s"),
+        ],
+        vec![
+            ("ACME_PROXY_CHALLENGE__ENABLED", "dns-01"),
+            ("ACME_PROXY_CHALLENGE__BYPASS", "false"),
+            ("ACME_PROXY_DNS__RESOLVER", "DNS_SERVER_HOST:53"),
+        ],
+        vec![(
+            "/data/tsig.secret",
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n".to_vec(),
+        )],
+    )
+    .await;
+    require_issued(&lab, certbot_order(&lab, &["signer-tsig-file.lab"]).await).await;
+    assert!(
+        lab.get_proxy_upstream_logs()
+            .await
+            .contains("challenge_dns_01_matched"),
+        "the upstream never resolved the record signed with the file's key"
+    );
+    assert_eq!(
+        txt_at(&lab, "_acme-challenge.signer-tsig-file.lab").await,
+        ""
+    );
+}
+
+/// Publishes the first record, then refuses every later publish.
+const DNS01_SECOND_PUBLISH_FAILS: &str = r#"#!/bin/sh
+set -eu
+echo "$ACME_PROXY_DNS01_ACTION $ACME_PROXY_DNS01_NAME $ACME_PROXY_DNS01_VALUE" >> /tmp/dns01-calls.log
+case "$ACME_PROXY_DNS01_ACTION" in
+    upsert)
+        if [ -e /tmp/dns01-published-once ]; then echo 'the lab refuses a second record'; exit 1; fi
+        touch /tmp/dns01-published-once
+        change="update add $ACME_PROXY_DNS01_NAME 60 TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+    delete) change="update delete $ACME_PROXY_DNS01_NAME TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+esac
+printf 'server %s\n%s\nsend\n' "$1" "$change" | nsupdate -k /data/dns01-tsig.key
+"#;
+
+/// Every `upsert` in the call log was followed by a `delete` of the same name
+/// and value.
+fn assert_every_publish_retracted(calls: &[Vec<String>]) {
+    for (index, call) in calls.iter().enumerate() {
+        if call[0] == "upsert" {
+            assert!(
+                calls[index + 1..]
+                    .iter()
+                    .any(|later| later[0] == "delete" && later[1..] == call[1..]),
+                "{call:?} was never retracted: {calls:?}"
+            );
+        }
+    }
+}
+
+/// A publish failing part-way through a two-name order retracts what was
+/// already published — the refused one included — and the upstream is never
+/// asked to look.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_script_failed_publish_is_retracted() {
+    let lab = script_lab(
+        DNS01_SECOND_PUBLISH_FAILS,
+        &[("ACME_PROXY_JOBS__MAX_ATTEMPTS", "1")],
+    )
+    .await;
+    let (success, _, _) = certbot_order(&lab, &["a-partial.lab", "b-partial.lab"]).await;
+    assert!(
+        !success,
+        "certbot got a certificate for a half-published order"
+    );
+
+    let calls = script_calls(&lab).await;
+    let upserts: Vec<_> = calls.iter().filter(|call| call[0] == "upsert").collect();
+    assert_eq!(upserts.len(), 2, "{calls:?}");
+    assert_every_publish_retracted(&calls);
+    assert_eq!(txt_at(&lab, &upserts[0][1]).await, "", "{calls:?}");
+    assert!(
+        !lab.get_proxy_upstream_logs()
+            .await
+            .contains("challenge_dns_01_matched"),
+        "the upstream was asked to validate a half-published order"
+    );
+}
+
+/// Hangs on a publish, answers a retraction at once.
+const DNS01_HANGING_SCRIPT: &str = r#"#!/bin/sh
+echo "$ACME_PROXY_DNS01_ACTION $ACME_PROXY_DNS01_NAME $ACME_PROXY_DNS01_VALUE" >> /tmp/dns01-calls.log
+[ "$ACME_PROXY_DNS01_ACTION" = upsert ] && exec sleep 300
+exit 0
+"#;
+
+/// A script past `script.timeout` is killed, the attempt fails naming the
+/// timeout, and the publish it never finished is still retracted.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_script_timeout_kills_it() {
+    let lab = script_lab(
+        DNS01_HANGING_SCRIPT,
+        &[
+            ("ACME_PROXY_JOBS__MAX_ATTEMPTS", "1"),
+            ("ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT", "2s"),
+        ],
+    )
+    .await;
+    let (success, _, _) = certbot_order(&lab, &["signer-slow.lab"]).await;
+    assert!(
+        !success,
+        "certbot got a certificate the script never published"
+    );
+
+    let proxy_logs = lab.get_proxy_logs().await;
+    let failure = proxy_logs
+        .lines()
+        .find(|line| line.contains("upstream_relay_failed"))
+        .unwrap_or_else(|| panic!("the relay never failed:\n{proxy_logs}"));
+    assert!(failure.contains("timed out"), "{failure}");
+
+    let calls = script_calls(&lab).await;
+    assert_every_publish_retracted(&calls);
+    // No `ps` in the image: every process's command line, from /proc.
+    let (_, processes, _) = lab
+        .exec_in_with_output(
+            &lab.proxy,
+            "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < \"$f\"; echo; done 2>/dev/null",
+        )
+        .await;
+    assert!(
+        !processes.contains("sleep 300"),
+        "the killed script is still running:\n{processes}"
+    );
+}

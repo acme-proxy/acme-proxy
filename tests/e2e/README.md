@@ -279,7 +279,11 @@ the same Go tarball.
   prove the record resolves at the upstream and is gone afterwards, that two
   names in alias mode hold two values at one name with one propagation wait,
   that a credential in the server's environment never reaches the script,
-  and that a refusing script fails the order with its own words.
+  that a refusing script fails the order with its own words, that a publish
+  failing part-way through an order retracts every record (the refused one
+  included), and that a script past `script.timeout` is killed and its
+  publish retracted. A sibling scenario runs `rfc2136` with its TSIG secret
+  read from `tsig_key_secret_file`.
   `nsupdate` is why `acme-proxy-e2e` is built from `proxy.Containerfile`, the
   binary of `acme-proxy-base-e2e` (the published image) on the same runtime
   plus `bind9-dnsutils`: a script hook runs inside the server's container, and
