@@ -104,7 +104,7 @@ async fn the_cloudflare_provider_needs_every_key_it_reads() {
         &cfg,
         &relay_parts(db.clone(), no_notifiers(), test_queue(db)),
     ));
-    assert!(error.contains("cloudflare.zone"), "{error}");
+    assert!(error.contains("cloudflare.zone is not set"), "{error}");
 }
 
 /// A complete `cloudflare` provider is a strategy like any other: it builds

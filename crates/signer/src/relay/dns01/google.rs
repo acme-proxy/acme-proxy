@@ -246,9 +246,11 @@ impl GoogleUpdater {
                 .filter_map(|member| member.as_str())
                 .collect::<Vec<_>>()
                 .join(": ");
-            if reason.is_empty() {
-                reason = answer.excerpt();
-            }
+            reason = if reason.is_empty() {
+                answer.excerpt()
+            } else {
+                api::quoted(&reason)
+            };
             return Err(format!(
                 "{url} refused the service account {} ({}): {reason}",
                 self.account.client_email, answer.status
@@ -419,6 +421,12 @@ impl DnsUpdater for GoogleUpdater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
+        // A change never awaited (a later publish failed, or the attempt was
+        // cut off) is forgotten with its record, not kept for the process's life.
+        self.changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(fqdn.clone(), value.to_string()));
         self.read_modify_write(&fqdn, |current| plan_remove(current, value))
             .await?;
         Ok(())
@@ -512,8 +520,8 @@ fn refusal_detail(answer: &Response) -> String {
         document["error"]["status"].as_str(),
         document["error"]["message"].as_str(),
     ) {
-        (Some(status), Some(message)) => format!("{status}: {message}"),
-        (None, Some(message)) => message.to_string(),
+        (Some(status), Some(message)) => api::quoted(&format!("{status}: {message}")),
+        (None, Some(message)) => api::quoted(message),
         _ => answer.excerpt(),
     }
 }
@@ -950,6 +958,27 @@ mod tests {
         assert_eq!(stub.requests().len(), 5);
         updater.await_applied(NAME, "digest").await.unwrap();
         assert_eq!(stub.requests().len(), 5, "an applied change is forgotten");
+    }
+
+    /// A change retracted before it was awaited is forgotten with its record:
+    /// the map holds nothing for the life of the process.
+    #[tokio::test]
+    async fn a_retracted_change_is_forgotten() {
+        let dir = TempDir::new("google-forget");
+        let stub = Stub::start(vec![
+            token(),
+            no_rrsets(),
+            change("7", "pending"),
+            rrsets(300, &["\"digest\""]),
+            change("8", "pending"),
+        ])
+        .await;
+        let updater = updater(&stub, &dir).await;
+        updater.upsert_txt(NAME, "digest").await.unwrap();
+        updater.delete_txt(NAME, "digest").await.unwrap();
+        assert!(updater.changes.lock().unwrap().is_empty());
+        updater.await_applied(NAME, "digest").await.unwrap();
+        assert_eq!(stub.requests().len(), 5, "nothing left to await");
     }
 
     #[tokio::test]

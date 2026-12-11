@@ -137,6 +137,7 @@ impl OvhUpdater {
 
     /// One signed request.
     async fn call(&self, method: Method, url: &Url, body: Option<Value>) -> Result<Value, String> {
+        let deleting = method == Method::DELETE;
         let timestamp = (unix_now() + self.clock_offset().await?).to_string();
         let payload = body
             .map(|document| document.to_string())
@@ -164,6 +165,10 @@ impl OvhUpdater {
                 body,
             )
             .await?;
+        // Gone between the listing and the call: already what was asked.
+        if deleting && answer.status == hyper::StatusCode::NOT_FOUND {
+            return Ok(Value::Null);
+        }
         api::checked(url, &answer, REFUSAL)
     }
 
@@ -450,6 +455,30 @@ mod tests {
                 "POST /1.0/domain/zone/example.com/refresh",
             ]
         );
+    }
+
+    /// A record gone between the listing and its `DELETE` (`404`) is already
+    /// what was asked; any other refusal of the `DELETE` is an error.
+    #[tokio::test]
+    async fn a_delete_finding_nothing_passes_and_a_refused_one_fails() {
+        let record = |id: u64| {
+            canned(
+                200,
+                json!({"id": id, "fieldType": "TXT", "subDomain": "_acme-challenge", "target": "digest"}),
+            )
+        };
+        let stub = Stub::start(vec![
+            time(),
+            canned(200, json!([11, 12])),
+            record(11),
+            canned(404, json!({"message": "gone"})),
+            record(12),
+            canned(403, json!({"message": "read-only credentials"})),
+        ])
+        .await;
+        let error = updater(&stub).delete_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        assert!(error.contains("read-only credentials"), "{error}");
     }
 
     #[tokio::test]

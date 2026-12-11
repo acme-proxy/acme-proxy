@@ -251,9 +251,11 @@ impl DnsUpdater for CloudflareUpdater {
             url.path_segments_mut()
                 .map_err(|()| format!("{} cannot take a record id", self.records_url()))?
                 .push(&record.id);
-            self.call(Method::DELETE, &url, None)
-                .await
-                .map_err(|(_, error)| error)?;
+            match self.call(Method::DELETE, &url, None).await {
+                // Gone between the listing and the call: already what was asked.
+                Ok(_) | Err((Some(StatusCode::NOT_FOUND), _)) => {}
+                Err((_, error)) => return Err(error),
+            }
         }
         Ok(())
     }
@@ -285,7 +287,7 @@ fn refusal_detail(answer: &Response) -> String {
     if joined.is_empty() {
         answer.excerpt()
     } else {
-        joined
+        api::quoted(&joined)
     }
 }
 
@@ -540,6 +542,28 @@ mod tests {
             targets[2],
             format!("DELETE /client/v4/zones/{ZONE_ID}/dns_records/rec-3")
         );
+    }
+
+    /// A record gone between the listing and its `DELETE` (`404`) is already
+    /// what was asked; any other refusal of the `DELETE` is an error.
+    #[tokio::test]
+    async fn a_delete_finding_nothing_passes_and_a_refused_one_fails() {
+        let stub = Stub::start(vec![
+            ok(json!([
+                {"id": "rec-1", "content": "digest"},
+                {"id": "rec-2", "content": "digest"},
+            ])),
+            refused(404, 81044, "Record does not exist."),
+            refused(403, 10000, "Authentication error"),
+        ])
+        .await;
+        let error = updater(&stub)
+            .await
+            .delete_txt(NAME, "digest")
+            .await
+            .unwrap_err();
+        assert!(error.contains("10000: Authentication error"), "{error}");
+        assert!(!error.contains("81044"), "{error}");
     }
 
     /// A listing that names no page count is walked until a page comes back

@@ -172,10 +172,21 @@ pub(crate) fn detail(answer: &Response, pointers: &[&str]) -> String {
                 document
                     .pointer(pointer)
                     .and_then(Value::as_str)
-                    .map(str::to_string)
+                    .map(quoted)
             })
         })
         .unwrap_or_else(|| answer.excerpt())
+}
+
+/// A provider's own words, made fit for an error message: cut to the length
+/// [`Response::excerpt`] keeps, line breaks and other controls flattened to
+/// spaces. What a refusal says comes off the wire, and it ends up in the job
+/// row and a log line.
+pub(crate) fn quoted(text: &str) -> String {
+    error_excerpt(text.as_bytes())
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// `base` followed by `segments`, each escaped as one path segment — so an id
@@ -215,6 +226,36 @@ impl ApiClient {
             tls: Arc::new(webpki_tls_config()),
             timeout: REQUEST_TIMEOUT,
         }
+    }
+
+    /// One JSON exchange authenticated by a bearer `token`, checked as
+    /// [`checked`] does — what DigitalOcean, Linode and DNSimple each speak.
+    ///
+    /// A `DELETE` answered `404` is a success: the record went between the
+    /// listing and the call, and retracting a value that is not there is not
+    /// an error ([`super::DnsUpdater::delete_txt`]).
+    pub(crate) async fn bearer_json(
+        &self,
+        token: &Secret,
+        method: Method,
+        url: &Url,
+        body: Option<Value>,
+        pointers: &[&str],
+    ) -> Result<Value, String> {
+        let deleting = method == Method::DELETE;
+        let authorization = format!("Bearer {}", token.expose());
+        let answer = self
+            .send(
+                method,
+                url,
+                &[("authorization", &authorization)],
+                body.map(|document| ("application/json", document.to_string().into_bytes())),
+            )
+            .await?;
+        if deleting && answer.status == StatusCode::NOT_FOUND {
+            return Ok(Value::Null);
+        }
+        checked(url, &answer, pointers)
     }
 
     /// Sends one request and returns the answer, whatever its status.
@@ -297,6 +338,21 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal's own words, found through a pointer, are cut like a raw body
+    /// and cannot break a log line.
+    #[test]
+    fn a_providers_words_are_cut_and_flattened() {
+        let long = format!("first\r\nsecond {}", "x".repeat(10_000));
+        let answer = Response {
+            status: StatusCode::BAD_REQUEST,
+            body: Bytes::from(serde_json::to_vec(&serde_json::json!({"message": long})).unwrap()),
+        };
+        let shown = detail(&answer, &["/message"]);
+        assert!(shown.starts_with("first  second x"), "{shown}");
+        assert!(shown.chars().count() <= 200, "{}", shown.len());
+        assert!(!shown.contains(['\r', '\n']));
+    }
 
     #[test]
     fn a_secret_never_renders() {

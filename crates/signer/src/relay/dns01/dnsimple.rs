@@ -73,17 +73,9 @@ impl DnsimpleUpdater {
         url: &url::Url,
         body: Option<Value>,
     ) -> Result<Value, String> {
-        let authorization = format!("Bearer {}", self.token.expose());
-        let answer = self
-            .client
-            .send(
-                method,
-                url,
-                &[("authorization", &authorization)],
-                body.map(|document| ("application/json", document.to_string().into_bytes())),
-            )
-            .await?;
-        api::checked(url, &answer, REFUSAL)
+        self.client
+            .bearer_json(&self.token, method, url, body, REFUSAL)
+            .await
     }
 }
 
@@ -242,6 +234,25 @@ mod tests {
         );
         assert_eq!(targets[2], "DELETE /v2/1010/zones/example.com/records/2");
         assert_eq!(targets.len(), 3);
+    }
+
+    /// A record gone between the listing and its `DELETE` (`404`) is already
+    /// what was asked; any other refusal of the `DELETE` is an error.
+    #[tokio::test]
+    async fn a_delete_finding_nothing_passes_and_a_refused_one_fails() {
+        let stub = Stub::start(vec![
+            page(
+                json!([{"id": 1, "content": "digest"}, {"id": 2, "content": "digest"}]),
+                1,
+            ),
+            canned(404, json!({"message": "gone"})),
+            canned(403, json!({"message": "read-only token"})),
+        ])
+        .await;
+        let error = updater(&stub).delete_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        assert!(error.contains("read-only token"), "{error}");
+        assert!(!error.contains("gone"), "{error}");
     }
 
     #[tokio::test]
