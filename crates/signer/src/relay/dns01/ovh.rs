@@ -304,6 +304,23 @@ mod tests {
 
     /// Computed independently (Python's `hashlib`) from the formula OVH
     /// documents, so a change to the separator or the order fails here.
+    /// Every secret can come from its `*_file` alone, trimmed of its newline,
+    /// and lands in the field it names.
+    #[test]
+    fn the_secrets_can_come_from_files() {
+        let dir = acme_proxy_core::testutil::TempDir::new("ovh-files");
+        let mut cfg = config();
+        cfg.application_secret.clear();
+        cfg.consumer_key.clear();
+        cfg.application_secret_file =
+            super::super::stub::secret_file(&dir, "secret", "secret-from-file");
+        cfg.consumer_key_file =
+            super::super::stub::secret_file(&dir, "consumer", "consumer-from-file");
+        let updater = OvhUpdater::from_config(&cfg, super::super::stub::outbound()).unwrap();
+        assert_eq!(updater.application_secret.expose(), "secret-from-file");
+        assert_eq!(updater.consumer_key.expose(), "consumer-from-file");
+    }
+
     #[test]
     fn the_signature_follows_ovhs_formula() {
         assert_eq!(
@@ -481,6 +498,77 @@ mod tests {
         assert!(error.contains("read-only credentials"), "{error}");
     }
 
+    /// A clock that could not be read is not remembered: the next call asks
+    /// again, rather than failing for the life of the process.
+    #[tokio::test]
+    async fn a_failed_clock_read_is_retried_on_the_next_call() {
+        let stub = Stub::start(vec![
+            canned(503, json!({"message": "maintenance"})),
+            time(),
+            canned(200, json!({"id": 1})),
+            canned(200, Value::Null),
+        ])
+        .await;
+        let updater = updater(&stub);
+        let error = updater.upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("503"), "{error}");
+        assert!(error.contains("maintenance"), "{error}");
+        updater.upsert_txt(NAME, "digest").await.unwrap();
+        assert_eq!(stub.targets()[1], "GET /1.0/auth/time");
+        stub.assert_spent();
+    }
+
+    /// A refresh refused after the record was created is a failed publish —
+    /// the record exists but is not served — and the relay retracts it.
+    #[tokio::test]
+    async fn a_refused_refresh_fails_the_publish() {
+        let stub = Stub::start(vec![
+            time(),
+            canned(200, json!({"id": 1})),
+            canned(500, json!({"message": "refresh broke"})),
+        ])
+        .await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("refresh broke"), "{error}");
+        stub.assert_spent();
+    }
+
+    /// Every signed request is signed over the URL it is sent to, query
+    /// included, and with an empty body for a GET or a DELETE.
+    #[tokio::test]
+    async fn a_listing_and_a_delete_are_signed_as_sent() {
+        let stub = Stub::start(vec![
+            time(),
+            canned(200, json!([12])),
+            canned(
+                200,
+                json!({"id": 12, "fieldType": "TXT", "subDomain": "_acme-challenge", "target": "digest"}),
+            ),
+            canned(200, Value::Null),
+            canned(200, Value::Null),
+        ])
+        .await;
+        updater(&stub).delete_txt(NAME, "digest").await.unwrap();
+        stub.assert_spent();
+        let seen = stub.requests();
+        for request in &seen[1..] {
+            let target = request.target();
+            let (method, path) = target.split_once(' ').unwrap();
+            let url = stub.base(path);
+            let timestamp = request.header("x-ovh-timestamp").unwrap();
+            assert_eq!(
+                request.header("x-ovh-signature").unwrap(),
+                sign(SECRET, CONSUMER, method, &url, &request.body, timestamp),
+                "{target}"
+            );
+        }
+        assert!(
+            seen[1].target().contains("?fieldType=TXT"),
+            "a query is signed too"
+        );
+        assert!(seen[3].target().starts_with("DELETE "));
+    }
+
     #[tokio::test]
     async fn retracting_what_is_absent_changes_nothing() {
         let stub = Stub::start(vec![time(), canned(200, json!([]))]).await;
@@ -527,9 +615,6 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_zone_costs_no_request() {
         let stub = Stub::start(vec![]).await;
-        let updater = updater(&stub);
-        assert!(updater.upsert_txt("x.example.net.", "v").await.is_err());
-        assert!(updater.delete_txt("x.example.net.", "v").await.is_err());
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater(&stub), &stub, false).await;
     }
 }

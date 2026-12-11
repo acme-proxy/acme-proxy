@@ -26,6 +26,36 @@ pub(crate) fn outbound() -> Outbound {
     )
 }
 
+/// Writes `value` with a trailing newline, as an editor or `echo` leaves it,
+/// to a file under `dir`, and returns its path for a `*_file` key.
+pub(crate) fn secret_file(
+    dir: &acme_proxy_core::testutil::TempDir,
+    name: &str,
+    value: &str,
+) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, format!("{value}\n")).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+/// A name outside the updater's zone — or no DNS name at all — is refused by
+/// every call before any request reaches `stub`. `awaits` also checks
+/// `await_applied`, for the providers that override it.
+pub(crate) async fn assert_refused_outside_the_zone(
+    updater: &dyn super::DnsUpdater,
+    stub: &Stub,
+    awaits: bool,
+) {
+    for name in ["_acme-challenge.example.net.", "not a dns name"] {
+        assert!(updater.upsert_txt(name, "v").await.is_err(), "{name}");
+        assert!(updater.delete_txt(name, "v").await.is_err(), "{name}");
+        if awaits {
+            assert!(updater.await_applied(name, "v").await.is_err(), "{name}");
+        }
+    }
+    assert!(stub.requests().is_empty(), "{:?}", stub.targets());
+}
+
 /// One canned answer.
 #[derive(Debug, Clone)]
 pub(crate) struct Canned {
@@ -43,6 +73,16 @@ pub(crate) fn json(status: u16, body: Value) -> Canned {
         } else {
             body.to_string()
         },
+    }
+}
+
+/// Bytes that are not an HTTP answer at all: the transport fails reading it,
+/// as it would on a connection reset mid-answer.
+pub(crate) fn broken() -> Canned {
+    Canned {
+        status: 0,
+        content_type: "",
+        body: "this is not HTTP\r\n\r\n".to_string(),
     }
 }
 
@@ -91,6 +131,8 @@ impl Seen {
 
 pub(crate) struct Stub {
     port: u16,
+    /// How many answers were scripted, for [`Stub::assert_spent`].
+    scripted: usize,
     seen: Arc<Mutex<Vec<Seen>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -103,6 +145,7 @@ impl Drop for Stub {
 
 impl Stub {
     pub(crate) async fn start(script: Vec<Canned>) -> Self {
+        let scripted = script.len();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
@@ -122,7 +165,12 @@ impl Stub {
                 let _ = stream.shutdown().await;
             }
         });
-        Self { port, seen, task }
+        Self {
+            port,
+            scripted,
+            seen,
+            task,
+        }
     }
 
     /// `http://127.0.0.1:<port>` followed by `path`.
@@ -132,6 +180,13 @@ impl Stub {
 
     pub(crate) fn requests(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
+    }
+
+    /// Every scripted answer was asked for, and nothing beyond: a request the
+    /// code was meant to make and did not fails here rather than passing.
+    pub(crate) fn assert_spent(&self) {
+        let targets = self.targets();
+        assert_eq!(targets.len(), self.scripted, "{targets:?}");
     }
 
     /// The method and target of every request, in order.
@@ -185,6 +240,9 @@ async fn read_request(stream: &mut TcpStream) -> Seen {
 /// A canned answer on the wire. `Content-Length` is computed, never guessed: a
 /// wrong one leaves hyper waiting for bytes that never arrive.
 fn render(canned: &Canned) -> String {
+    if canned.status == 0 {
+        return canned.body.clone();
+    }
     let reason = StatusCode::from_u16(canned.status)
         .ok()
         .and_then(|code| code.canonical_reason())

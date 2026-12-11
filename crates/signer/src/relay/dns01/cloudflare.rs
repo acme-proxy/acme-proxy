@@ -419,12 +419,8 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_zone_costs_no_request() {
         let stub = Stub::start(vec![]).await;
-        let updater = updater(&stub).await;
-        for name in ["_acme-challenge.example.net.", "not a dns name"] {
-            assert!(updater.upsert_txt(name, "v").await.is_err(), "{name}");
-            assert!(updater.delete_txt(name, "v").await.is_err(), "{name}");
-        }
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater(&stub).await, &stub, false)
+            .await;
     }
 
     /// A refusal names Cloudflare's code and is followed by one check, which
@@ -440,6 +436,29 @@ mod tests {
         assert!(error.contains("1003: Invalid request"), "{error}");
         assert!(error.contains("so the record was not published"), "{error}");
         assert_eq!(stub.requests().len(), 2);
+    }
+
+    /// An error Cloudflare gives no `code` is quoted by its message alone.
+    #[tokio::test]
+    async fn a_refusal_without_a_code_quotes_its_message() {
+        let stub = Stub::start(vec![
+            canned(
+                400,
+                json!({"success": false, "errors": [{"message": "Malformed request"}]}),
+            ),
+            ok(json!([])),
+        ])
+        .await;
+        let error = updater(&stub)
+            .await
+            .upsert_txt(NAME, "digest")
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("400 Bad Request: Malformed request"),
+            "{error}"
+        );
+        stub.assert_spent();
     }
 
     /// A `200` whose `success` is `false` is a refusal.

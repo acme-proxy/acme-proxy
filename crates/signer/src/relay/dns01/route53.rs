@@ -679,6 +679,19 @@ mod tests {
 
     /// AWS's published SigV4 test suite (`aws-sig-v4-test-suite`), whose
     /// fixed credentials, date, region and service these are.
+    /// Every secret can come from its `*_file` alone, trimmed of its newline,
+    /// and lands in the field it names.
+    #[test]
+    fn the_secrets_can_come_from_files() {
+        let dir = acme_proxy_core::testutil::TempDir::new("route53-files");
+        let mut cfg = config();
+        cfg.secret_access_key.clear();
+        cfg.secret_access_key_file = super::super::stub::secret_file(&dir, "secret", "from-file");
+        let updater =
+            Route53Updater::from_config(&cfg, super::super::stub::outbound(), settle()).unwrap();
+        assert_eq!(updater.secret_access_key.expose(), "from-file");
+    }
+
     #[test]
     fn the_signature_matches_aws_test_vectors() {
         let sign = |method, query: &[(&str, &str)]| {
@@ -889,6 +902,35 @@ mod tests {
         );
     }
 
+    /// Throttling is a refusal a later try can fix: the set is read again and
+    /// the change resubmitted.
+    #[tokio::test]
+    async fn a_throttled_change_is_read_again_and_retried() {
+        let stub = Stub::start(vec![
+            empty_listing(),
+            xml(
+                400,
+                "<ErrorResponse><Error><Type>Sender</Type><Code>Throttling</Code>\
+                 <Message>Rate exceeded</Message></Error></ErrorResponse>",
+            ),
+            empty_listing(),
+            accepted("C2"),
+        ])
+        .await;
+        updater(&stub).upsert_txt(NAME, "digest").await.unwrap();
+        stub.assert_spent();
+    }
+
+    /// A submit whose answer never arrives whole is an error, not retried: the
+    /// change may have been applied, and the relay retracts by value anyway.
+    #[tokio::test]
+    async fn a_submit_lost_in_transport_is_an_error() {
+        let stub = Stub::start(vec![empty_listing(), super::super::stub::broken()]).await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("POST"), "{error}");
+        stub.assert_spent();
+    }
+
     #[tokio::test]
     async fn a_race_lost_every_time_is_given_up_with_route53s_words() {
         let script = (0..MAX_ATTEMPTS)
@@ -1005,26 +1047,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_zone_costs_no_request() {
         let stub = Stub::start(vec![]).await;
-        let updater = updater(&stub);
-        assert!(
-            updater
-                .upsert_txt("_acme-challenge.example.net.", "v")
-                .await
-                .is_err()
-        );
-        assert!(
-            updater
-                .delete_txt("_acme-challenge.example.net.", "v")
-                .await
-                .is_err()
-        );
-        assert!(
-            updater
-                .await_applied("_acme-challenge.example.net.", "v")
-                .await
-                .is_err()
-        );
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater(&stub), &stub, true).await;
     }
 
     /// The change that published a value is polled until `INSYNC`.

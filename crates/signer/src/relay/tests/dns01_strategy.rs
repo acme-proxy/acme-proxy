@@ -772,40 +772,19 @@ async fn dns01_publishes_every_name_before_triggering_any() {
 /// records do not exist.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_publish_retracts_the_records_already_published() {
-    let upstream = testsrv::start(Script {
-        pose_challenge: true,
-        extra_authorizations: 1,
-        ..Script::default()
-    })
-    .await;
-    let dir = TempDir::new("upstream");
-    let db = database().await;
-    let queue = test_queue(db.clone());
     let updater = Arc::new(StubUpdater {
         fail_after: Some(1),
         ..StubUpdater::default()
     });
-    let signer = with_updater(
-        RelaySigner::from_config(
-            &config(&upstream, &dir),
-            &relay_parts(db.clone(), no_notifiers(), queue.clone()),
-        )
-        .unwrap(),
+    let upstream = run_order(
+        Script {
+            extra_authorizations: 1,
+            ..Script::default()
+        },
         updater.clone(),
-    );
-    let _runner = TestRunner::start(queue, &signer);
-    let order = ready_order(db.clone()).await;
-
-    signer
-        .issue(
-            order.id.to_string().as_str(),
-            &csr_der(),
-            &identifiers(),
-            OrderRequest::default(),
-        )
-        .await
-        .unwrap();
-    await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
+        OrderStatus::Invalid,
+    )
+    .await;
     assert_eq!(upstream.challenge_triggered(), 0);
     let events = updater.events();
     // The refused publish is retracted too: an API that answered an error may
@@ -891,38 +870,17 @@ async fn an_attempt_cut_off_by_its_lease_still_retracts_its_records() {
 /// is the order — and every record is still retracted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_name_stops_the_triggers_and_cleans_up_every_record() {
-    let upstream = testsrv::start(Script {
-        pose_challenge: true,
-        fail_challenge: true,
-        extra_authorizations: 1,
-        ..Script::default()
-    })
-    .await;
-    let dir = TempDir::new("upstream");
-    let db = database().await;
-    let queue = test_queue(db.clone());
     let updater = Arc::new(StubUpdater::default());
-    let signer = with_updater(
-        RelaySigner::from_config(
-            &config(&upstream, &dir),
-            &relay_parts(db.clone(), no_notifiers(), queue.clone()),
-        )
-        .unwrap(),
+    let upstream = run_order(
+        Script {
+            fail_challenge: true,
+            extra_authorizations: 1,
+            ..Script::default()
+        },
         updater.clone(),
-    );
-    let _runner = TestRunner::start(queue, &signer);
-    let order = ready_order(db.clone()).await;
-
-    signer
-        .issue(
-            order.id.to_string().as_str(),
-            &csr_der(),
-            &identifiers(),
-            OrderRequest::default(),
-        )
-        .await
-        .unwrap();
-    await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
+        OrderStatus::Invalid,
+    )
+    .await;
     assert_eq!(
         upstream.challenge_triggered(),
         1,

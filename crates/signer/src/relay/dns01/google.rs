@@ -912,6 +912,45 @@ mod tests {
         assert_eq!(stub.requests().len(), 3);
     }
 
+    /// A refusal carrying a message but no `status` is quoted as it stands.
+    #[tokio::test]
+    async fn a_refusal_without_a_status_quotes_its_message() {
+        let dir = TempDir::new("google-no-status");
+        let stub = Stub::start(vec![
+            token(),
+            no_rrsets(),
+            canned(
+                400,
+                json!({"error": {"code": 400, "message": "Invalid value for rrdatas"}}),
+            ),
+        ])
+        .await;
+        let error = updater(&stub, &dir)
+            .await
+            .upsert_txt(NAME, "digest")
+            .await
+            .unwrap_err();
+        assert!(error.contains("400"), "{error}");
+        assert!(error.contains(": Invalid value for rrdatas"), "{error}");
+        stub.assert_spent();
+    }
+
+    /// The key file's `token_uri` is never contacted, even when it points
+    /// somewhere reachable: a key file cannot send the signed assertion away.
+    #[tokio::test]
+    async fn the_key_files_token_uri_is_never_used() {
+        let dir = TempDir::new("google-token-uri");
+        let decoy = Stub::start(vec![token()]).await;
+        let stub = Stub::start(vec![token(), no_rrsets(), change("1", "done")]).await;
+        let mut document = key_file();
+        document["token_uri"] = json!(decoy.base("/token"));
+        let updater =
+            GoogleUpdater::at_base(&config(&dir, document), settle(), &stub.base("")).unwrap();
+        updater.upsert_txt(NAME, "digest").await.unwrap();
+        stub.assert_spent();
+        assert!(decoy.requests().is_empty(), "{:?}", decoy.targets());
+    }
+
     #[tokio::test]
     async fn a_retraction_keeps_the_others_and_absence_writes_nothing() {
         let dir = TempDir::new("google-remove");
@@ -1071,11 +1110,6 @@ mod tests {
         let dir = TempDir::new("google-outside");
         let stub = Stub::start(vec![]).await;
         let updater = updater(&stub, &dir).await;
-        for name in ["_acme-challenge.example.net.", "not a name"] {
-            assert!(updater.upsert_txt(name, "v").await.is_err());
-            assert!(updater.delete_txt(name, "v").await.is_err());
-            assert!(updater.await_applied(name, "v").await.is_err());
-        }
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater, &stub, true).await;
     }
 }

@@ -167,6 +167,19 @@ mod tests {
         canned(200, json!({"domain_records": records, "links": links}))
     }
 
+    /// Every secret can come from its `*_file` alone, trimmed of its newline,
+    /// and lands in the field it names.
+    #[test]
+    fn the_secrets_can_come_from_files() {
+        let dir = acme_proxy_core::testutil::TempDir::new("digitalocean-files");
+        let mut cfg = config();
+        cfg.api_token.clear();
+        cfg.api_token_file = super::super::stub::secret_file(&dir, "token", "from-file");
+        let updater =
+            DigitalOceanUpdater::from_config(&cfg, super::super::stub::outbound()).unwrap();
+        assert_eq!(updater.token.expose(), "from-file");
+    }
+
     #[test]
     fn an_unusable_config_is_a_startup_error_and_the_token_never_renders() {
         let mut cfg = config();
@@ -302,9 +315,6 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_zone_costs_no_request() {
         let stub = Stub::start(vec![]).await;
-        let updater = updater(&stub);
-        assert!(updater.upsert_txt("x.example.net.", "v").await.is_err());
-        assert!(updater.delete_txt("x.example.net.", "v").await.is_err());
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater(&stub), &stub, false).await;
     }
 }
