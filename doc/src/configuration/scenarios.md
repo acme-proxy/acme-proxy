@@ -80,8 +80,8 @@ directory_url = "https://acme-v02.api.letsencrypt.org/directory"
 account_key_path = "le_upstream.key"
 contact = ["mailto:admin@company.com"]
 challenge_strategy = "dns01"
-poll_interval_ms = 2000
-poll_timeout_secs = 300
+poll_interval = "2s"
+poll_timeout = "5m"
 
 [signer.relay.dns01]
 provider = "cloudflare"
@@ -92,7 +92,7 @@ provider = "cloudflare"
 [signer.relay.dns01.cloudflare]
 zone = "internal.company.com"
 zone_id = "0f4c1c0e97b34a37a9e1a6f0d4b9c2f1"
-# The one key here that belongs in the environment instead:
+# The one key here that belongs in the environment, or in api_token_file:
 #   ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN=<token>
 
 [signer.relay.dns01.propagation]
@@ -100,20 +100,22 @@ zone_id = "0f4c1c0e97b34a37a9e1a6f0d4b9c2f1"
 # upstream looks exactly once: triggering early makes the authorization
 # `invalid` for good.
 mode = "delay"
-delay_secs = 30
+delay = "30s"
 
 [challenge]
 # Local clients still prove control to the proxy independently.
 enabled = ["http-01", "dns-01"]
 bypass = false
 
-[profiles.default]
+[endpoints.default]
 enabled = true
 ```
 
 The token needs `Zone / DNS / Edit` on that zone and nothing else. A name under
-a different Cloudflare zone is either another profile with its own token, or one
-more domain CNAMEed into the alias zone.
+a different Cloudflare zone is either another endpoint with its own token, or
+one more domain CNAMEed into the alias zone. Every other hosted DNS has the
+same shape under its own section — see
+[DNS Providers](../signers/dns_providers.md).
 
 ## Public CA relay with HTTP validation
 

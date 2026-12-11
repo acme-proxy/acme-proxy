@@ -124,6 +124,16 @@ migrated configuration before restarting.
 
 ### Added
 
+- **DNS providers for the relay's `dns01` strategy**, after certbot's DNS
+  plugins (#53). `signer.relay.dns01.provider` now takes, beside `rfc2136`:
+  `cloudflare`, `route53`, `google` (Cloud DNS), `digitalocean`, `linode`,
+  `dnsimple` and `ovh`, each speaking its API over the shared outbound client
+  (`dns.resolver`, `[proxy]`, public roots), and `script`, which runs your own
+  script for any other host. Each is configured under
+  `[signer.relay.dns01.<provider>]`, writes only inside its configured `zone`,
+  adds and removes one value at a time, and takes every secret from a `*_file`
+  sibling as well as inline. See the book's DNS Providers page. The Cloudflare
+  provider builds on the one Jasper V. (@axodouble) contributed in #53.
 - **A listener can get its own certificate from an endpoint** (#51).
   `[server.tls.acme]` and `[admin.tls.acme]` name one of this server's
   endpoints, and the process serving the listener obtains and renews
@@ -169,6 +179,10 @@ migrated configuration before restarting.
 
 ### Changed
 
+- **A multi-name relayed order waits for propagation once**, not once per
+  name: every `dns-01` record is published first, the delay runs once, then
+  each name is validated, and every record is removed afterwards. A failed publish retracts the records
+  already published.
 - **ARI's `Retry-After` follows the window it is sent with** (#54): half the
   suggested window, between one minute and six hours, instead of a fixed six
   hours. A 90-day certificate still gets six hours; a 24-hour one gets about an
@@ -212,24 +226,6 @@ migrated configuration before restarting.
   without listing it.
 
 ### Added
-
-- **`signer.relay.dns01.provider = "cloudflare"`** publishes the upstream
-  `dns-01` TXT record through Cloudflare's DNS API, for a zone Cloudflare's own
-  nameservers serve. They take no RFC 2136 update, so until now a zone there
-  needed something speaking `nsupdate` on one side and the API on the other. The
-  credential is a scoped API token needing `Zone / DNS / Edit` on the zone, and
-  the three keys are `[signer.relay.dns01.cloudflare]`'s `api_token`, `zone` and
-  `zone_id`; every record name is checked against that zone before a request is
-  sent, the same test `rfc2136` applies. Records are still appended and retracted
-  **by value** — Cloudflare identifies a record by an id, so a retraction lists
-  the name and deletes the ids whose content matches, leaving another order's
-  value at it alone. A POST refused because the record exists already counts as
-  published once this server's own value is found there, so a retry whose
-  response was lost in transit fails nothing. This provider is an ordinary
-  outbound HTTPS client, so `dns.resolver` and `[proxy]` reach it where the RFC
-  2136 updates never did; set `propagation.mode = "delay"`, because the API
-  accepting a record is not the edges serving it. Both providers are documented
-  on the book's Relay page.
 
 - **Expiry reminders addressed to the account's own contact** (#10). With
   `notify.expiry.contact = true`, each expiry pass also mails every account

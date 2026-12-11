@@ -1,0 +1,383 @@
+# DNS Providers
+
+The [relay signer](relay.md)'s `dns01` strategy publishes the TXT record the
+upstream CA asks for itself. `signer.relay.dns01.provider` picks how it writes
+the record; only that provider's section is read. The set follows certbot's DNS
+plugins, without the regional and little-used ones.
+
+| Provider | For | Credential |
+|---|---|---|
+| [`rfc2136`](#rfc2136) | BIND, PowerDNS, Knot, any RFC 2136 server | TSIG key |
+| [`script`](#script) | Anything else: your own script | Whatever it reads |
+| [`cloudflare`](#cloudflare) | Zones on Cloudflare | API token |
+| [`route53`](#route53) | Amazon Route 53 | IAM access key |
+| [`google`](#google) | Google Cloud DNS | Service-account key file |
+| [`digitalocean`](#digitalocean) | DigitalOcean DNS | API token |
+| [`linode`](#linode) | Linode (Akamai Cloud) DNS | API token |
+| [`dnsimple`](#dnsimple) | DNSimple | Account token |
+| [`ovh`](#ovh) | OVHcloud | Application key, secret, consumer key |
+
+A host with no provider here — Azure DNS, a registrar, an in-house IPAM — is the
+`script` provider's job.
+
+## What every provider does
+
+- **It writes only in its zone.** Each provider (but `script`) is configured
+  with the `zone` it writes in, and a record name outside it is refused before
+  anything is sent. So is a `challenge_alias` outside it, at startup.
+- **It adds and removes one value.** Several challenges can share one name — a
+  wildcard and its base, or every name under [alias
+  mode](relay.md#dns-alias-mode) — so a provider never clears a name, and
+  removing a value that is not there succeeds. Route 53 and Cloud DNS replace
+  the whole record set at once; there the change names the exact set it
+  replaces, so two workers writing the same name cannot lose each other's value
+  — the loser reads again and retries.
+- **It is configured, not discovered.** Zone ids are configuration, so building
+  a provider contacts nothing, and an unreachable API never stops the server
+  from starting.
+- **Its secrets stay out of logs.** A secret never appears in an error, a log
+  line or a URL. Every secret key has a `*_file` sibling that wins when set,
+  trimmed of its trailing newline.
+
+The HTTP providers dial through `dns.resolver` and
+[`[proxy]`](../configuration/reference.md#proxy), verify the API's certificate
+against the public roots, and give each request 10 seconds. `rfc2136` and
+`script` do neither: one speaks DNS, the other is a local process.
+
+An API accepts a record before its nameservers serve it, so pair every API
+provider with a [propagation delay](relay.md#signerrelaydns01propagation):
+
+```toml
+[signer.relay.dns01.propagation]
+mode = "delay"
+delay = "30s"   # 120s or more for Linode
+```
+
+A secret read from a file is read when the signer is built. Changing the file
+alone does not reach a running server: restart it, or change any key of the
+endpoint's `[signer]` and send `SIGHUP`.
+
+## `rfc2136`
+
+### `[signer.relay.dns01.rfc2136]`
+
+A dynamic DNS update (RFC 2136) signed with a TSIG key, sent to any
+authoritative server that implements it: BIND, PowerDNS, Knot, CoreDNS with
+its `update` plugin. The default provider, and the one tied to no vendor.
+
+All default to `""` and are required once the provider is selected.
+
+**`server`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER`*
+`host:port` of the nameserver accepting the dynamic update, e.g. `10.0.0.53:53`.
+This is the update target, distinct from `dns.resolver`, which governs
+*lookups*.
+
+**`zone`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE`*
+The zone the update is sent for, fully qualified with a trailing dot, e.g.
+`internal.company.com.`.
+
+**`tsig_key_name`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME`*
+Name of the TSIG key the update is signed with.
+
+**`tsig_key_secret`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET`*
+The TSIG shared secret, in **standard** base64 — note this differs from EAB
+secrets, which are base64url. A value that is not valid base64 is a **startup
+error**, not a runtime one. This key is legitimately long-lived, so unlike a
+one-shot EAB credential it belongs in configuration; still prefer the
+environment variable over a file on disk.
+
+**`tsig_algorithm`** (`String`) — *Default: `""` (read as `hmac-sha256`) | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM`*
+The TSIG algorithm: `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Must match
+the key as your nameserver defines it.
+
+Records are added and removed by value, so other TXT values at the same name —
+another order's for that name, or ones this server did not write — are left
+alone. The challenge name must lie inside `zone`; one outside it is refused
+before anything is sent.
+
+Updates are sent over UDP and retried over TCP when the response is truncated —
+a TSIG-signed update readily exceeds 512 bytes, so the TCP path is a normal
+occurrence rather than an edge case.
+Only a UDP answer from `server` itself is accepted.
+
+A successful answer counts only when it is TSIG-signed by the configured key,
+for this update, within the server's time window (RFC 8945); anything else fails
+the update. A refusal is reported as the server sent it, with its TSIG error
+explained: `BADKEY` means the server does not know `tsig_key_name` under
+`tsig_algorithm`, `BADSIG` that `tsig_key_secret` does not match, and `BADTIME`
+that the two clocks disagree.
+
+## `script`
+
+Your own script publishes and removes the record — certbot's
+`--manual-auth-hook` and `--manual-cleanup-hook` in one. It runs under the
+contract every script hook here shares: an **empty environment** apart from
+`PATH` and the variables below, so it cannot read this server's own
+credentials; a deadline that kills it; and a cap on its output.
+
+It runs once per record and action. Its stdin is one JSON object:
+
+```json
+{"action": "upsert", "name": "_acme-challenge.www.example.com.", "value": "LoqXcYV8…"}
+```
+
+and the same three arrive as `ACME_PROXY_DNS01_ACTION`, `ACME_PROXY_DNS01_NAME`
+and `ACME_PROXY_DNS01_VALUE`. `action` is `upsert` or `delete`; `name` is
+absolute, with its trailing dot. Exit `0` for success; any other exit fails the
+attempt with the script's first line of output. The script owes what every
+provider does: `upsert` adds the value beside any already at the name, `delete`
+removes only that value, and either succeeds when there is nothing to do.
+
+```sh
+#!/bin/sh
+# A sketch for a host whose CLI is `dnsctl`: credentials come from a file of
+# its own, since the environment is empty.
+set -eu
+zone=example.com.
+case "$ACME_PROXY_DNS01_ACTION" in
+  upsert) dnsctl --config /etc/dnsctl.conf add-txt "$ACME_PROXY_DNS01_NAME" \
+            "$ACME_PROXY_DNS01_VALUE" --zone "$zone" ;;
+  delete) dnsctl --config /etc/dnsctl.conf del-txt "$ACME_PROXY_DNS01_NAME" \
+            "$ACME_PROXY_DNS01_VALUE" --zone "$zone" || true ;;
+esac
+```
+
+### `[signer.relay.dns01.script]`
+
+**`script_path`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__SCRIPT_PATH`*
+
+The executable to run. Required when the provider is `script`.
+
+**`args`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__ARGS`*
+
+Arguments passed before anything else, e.g. `["--zone", "example.com"]`.
+
+**`timeout`** (`Duration`) — *Default: `"30s"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT`*
+
+How long one run may take before it is killed. Must be shorter than
+`signer.relay.poll_timeout`, which bounds the whole attempt.
+
+## `cloudflare`
+
+Cloudflare's DNS API, for a zone on Cloudflare's nameservers. Create an **API
+token** (My Profile → API Tokens) with `Zone → DNS → Edit` on that zone and
+nothing else. The legacy global API key is not supported: it can do anything
+in the account.
+
+A publish is one request. Cloudflare refuses a second identical record, so when
+a publish is refused this provider checks whether the value is there anyway —
+a retried attempt, or a concurrent order — and counts it published if so.
+
+### `[signer.relay.dns01.cloudflare]`
+
+**`api_token`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN`*
+
+**Sensitive.** The API token.
+
+**`api_token_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN_FILE`*
+
+A file holding the token; wins over `api_token`.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__ZONE`*
+
+The zone's apex, e.g. `example.com` (a trailing dot is accepted).
+
+**`zone_id`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__ZONE_ID`*
+
+The zone's id: 32 hexadecimal digits, shown on the zone's Overview page.
+
+## `route53`
+
+Amazon Route 53, with an IAM access key. The key needs only this policy, with
+your hosted zone id in place of `Z0123456789ABC`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["route53:ListResourceRecordSets", "route53:ChangeResourceRecordSets"],
+      "Resource": "arn:aws:route53:::hostedzone/Z0123456789ABC"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "route53:GetChange",
+      "Resource": "arn:aws:route53:::change/*"
+    }
+  ]
+}
+```
+
+After each publish the relay waits for Route 53 to report the change `INSYNC` —
+usually well under a minute — before the propagation delay. Only static keys
+are read: no instance profile, no role assumption, and only the commercial
+partition (`route53.amazonaws.com`).
+
+### `[signer.relay.dns01.route53]`
+
+**`access_key_id`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__ACCESS_KEY_ID`*
+
+The access key id.
+
+**`secret_access_key`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__SECRET_ACCESS_KEY`*
+
+**Sensitive.** The secret access key.
+
+**`secret_access_key_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__SECRET_ACCESS_KEY_FILE`*
+
+A file holding the secret access key; wins over `secret_access_key`.
+
+**`hosted_zone_id`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__HOSTED_ZONE_ID`*
+
+The hosted zone's id, e.g. `Z0123456789ABC`; a `/hostedzone/` prefix is
+accepted.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__ZONE`*
+
+The hosted zone's DNS name, e.g. `example.com`.
+
+## `google`
+
+Google Cloud DNS, as a service account. Create the account, grant it
+`roles/dns.admin` on the project (Cloud DNS has no narrower role that can write
+records), and download a JSON key for it. Prefer a project that holds only DNS
+zones, since the role reaches every zone in the project.
+
+The key file is read and its key checked at startup; nothing is contacted until
+a record is first published. Its `token_uri` is ignored: tokens always come
+from `https://oauth2.googleapis.com/token`, so a key file cannot send the
+account's signed assertion elsewhere. After each publish the relay waits for
+Cloud DNS to report the change `done`, before the propagation delay.
+
+### `[signer.relay.dns01.google]`
+
+**`credentials_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__CREDENTIALS_FILE`*
+
+**Sensitive file.** The service account's JSON key.
+
+**`project`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__PROJECT`*
+
+The project id holding the zone.
+
+**`managed_zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__MANAGED_ZONE`*
+
+The managed zone's *name* in Cloud DNS, e.g. `example-com` — not its DNS name.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__ZONE`*
+
+The managed zone's DNS name, e.g. `example.com`.
+
+## `digitalocean`
+
+DigitalOcean's DNS, with a personal access token. Give the token the `domain`
+scopes it needs (`create`, `read`, `delete`) and nothing else.
+
+### `[signer.relay.dns01.digitalocean]`
+
+**`api_token`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DIGITALOCEAN__API_TOKEN`*
+
+**Sensitive.** The access token.
+
+**`api_token_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DIGITALOCEAN__API_TOKEN_FILE`*
+
+A file holding the token; wins over `api_token`.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DIGITALOCEAN__ZONE`*
+
+The domain as DigitalOcean lists it, e.g. `example.com`.
+
+## `linode`
+
+Linode's (Akamai Cloud's) DNS, with a personal access token limited to
+`Domains: Read/Write`.
+
+**Linode is slow.** Its nameservers pick a change up on a schedule — certbot
+waits two minutes by default — and its shortest TTL is 300 seconds. Set
+`propagation.mode = "delay"` with a `delay` of at least `"120s"`, and raise
+`signer.relay.poll_timeout` well above it.
+
+### `[signer.relay.dns01.linode]`
+
+**`api_token`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__API_TOKEN`*
+
+**Sensitive.** The access token.
+
+**`api_token_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__API_TOKEN_FILE`*
+
+A file holding the token; wins over `api_token`.
+
+**`domain_id`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__DOMAIN_ID`*
+
+The domain's numeric id, from `linode-cli domains list`.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__ZONE`*
+
+The domain's name, e.g. `example.com`.
+
+## `dnsimple`
+
+DNSimple's v2 API, with an account access token.
+
+### `[signer.relay.dns01.dnsimple]`
+
+**`api_token`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__API_TOKEN`*
+
+**Sensitive.** The account token.
+
+**`api_token_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__API_TOKEN_FILE`*
+
+A file holding the token; wins over `api_token`.
+
+**`account_id`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__ACCOUNT_ID`*
+
+The numeric id of the account the zone belongs to.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__ZONE`*
+
+The zone's name, e.g. `example.com`.
+
+## `ovh`
+
+OVHcloud's API. Create an application for your region (for Europe,
+`https://eu.api.ovh.com/createApp/`), then a consumer key limited to these
+access rules, with your zone in place of `example.com`:
+
+```text
+GET    /domain/zone/example.com/*
+POST   /domain/zone/example.com/*
+DELETE /domain/zone/example.com/*
+```
+
+Every request is signed and timed against OVH's own clock, which is read once.
+Every change is followed by a zone refresh, without which OVH does not serve it.
+
+### `[signer.relay.dns01.ovh]`
+
+**`endpoint`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__ENDPOINT`*
+
+`ovh-eu`, `ovh-ca` or `ovh-us`. Any other value is a startup error.
+
+**`application_key`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__APPLICATION_KEY`*
+
+The application key.
+
+**`application_secret`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__APPLICATION_SECRET`*
+
+**Sensitive.** The application secret.
+
+**`application_secret_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__APPLICATION_SECRET_FILE`*
+
+A file holding the application secret; wins over `application_secret`.
+
+**`consumer_key`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__CONSUMER_KEY`*
+
+**Sensitive.** The consumer key.
+
+**`consumer_key_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__CONSUMER_KEY_FILE`*
+
+A file holding the consumer key; wins over `consumer_key`.
+
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__OVH__ZONE`*
+
+The zone's name, e.g. `example.com`.

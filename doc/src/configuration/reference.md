@@ -701,11 +701,10 @@ The forward proxy every outbound HTTP client dials through: the upstream CA the
 `http-01` and `tls-alpn-01` challenge validators — the last through a `CONNECT`
 tunnel, since it is TLS rather than HTTP.
 
-Not everything outbound. SMTP (`notify.email`) and the RFC 2136 updates
-`signer.relay.dns01` writes through its `rfc2136` provider are not HTTP and keep
-dialling directly; an estate whose egress is proxy-only needs a separate route
-for those two. The same strategy's `cloudflare` provider *is* HTTP, and dials
-through this table like the upstream CA does.
+Not everything outbound. SMTP (`notify.email`) and the RFC 2136 updates of
+`signer.relay.dns01`'s `rfc2136` provider are not HTTP and keep dialling
+directly; an estate whose egress is proxy-only needs a separate route for those
+two. The relay's API DNS providers are HTTP and go through it.
 
 Every key is empty by default, which means no proxy at all. There is no
 `enabled` key — the presence of a URL is the switch.
@@ -1001,7 +1000,8 @@ above](#every-section-and-where-it-is-documented) for the rest.
 - **`[signer]`** — [Signers](../signers/index.md):
   [local_ca](../signers/local_ca.md) and its
   [PKCS#11 keys](../signers/local_ca_hsm.md),
-[relay](../signers/relay.md), [custom](../signers/custom.md)
+[relay](../signers/relay.md) and its
+  [DNS providers](../signers/dns_providers.md), [custom](../signers/custom.md)
 - **`[filter]`** — [Filters](../filters/index.md):
   [allowed_ip](../filters/allowed_ip.md), [path](../filters/path.md),
   [reverse_dns](../filters/reverse_dns.md),

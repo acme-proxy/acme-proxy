@@ -118,77 +118,24 @@ does not offer the type the strategy names, the relay says so and stops, rather
 than trying a type it could not finish.
 
 ### `dns01`
+This is the strategy that can prove a wildcard. The proxy publishes the TXT
+record the upstream asks for itself, through one of the [DNS
+providers](dns_providers.md): an RFC 2136 update signed with a TSIG key, a
+script of your own, or the API of Cloudflare, Route 53, Cloud DNS, DigitalOcean,
+Linode, DNSimple or OVHcloud. **Note:** The TXT record uses the thumbprint of
+the proxy's upstream account key, *not* the internal client's key.
 
-This is the strategy that can prove a wildcard. The proxy intercepts internal
-HTTP-01 or DNS-01 challenges, but to satisfy the external CA, the proxy solves
-the external DNS-01 challenge itself. The TXT record it needs is one this server
-publishes, and its value uses the thumbprint of the proxy's upstream account
-key, *not* the internal client's key.
-
-Two providers can write that record, and `provider` picks one:
-[`rfc2136`](#provider-rfc2136-rfc-2136-tsig) sends an `nsupdate` signed with a
-TSIG key to any authoritative server that accepts one, and
-[`cloudflare`](#provider-cloudflare) calls Cloudflare's DNS API for a zone
-Cloudflare's nameservers serve, which accept no DNS update at all.
-
-#### Provider `rfc2136` (RFC 2136 TSIG)
-
-The provider is built on `hickory-proto` and authenticates to the DNS server
-with TSIG (Transaction Signature). The update goes to the configured `server`
-directly — not through `dns.resolver`, and not through `[proxy]`, because an
-update is a DNS packet rather than an HTTP request.
-
-It works against any authoritative server implementing RFC 2136 — BIND,
-PowerDNS, Knot, CoreDNS with the `update` plugin — so nothing here is tied to
-one cloud vendor's API.
-
-#### Provider `cloudflare`
-
-For a zone served by Cloudflare's own nameservers, which take no DNS update and
-know no TSIG key: records there change through the Cloudflare API, and this
-provider is that API.
-
-```toml
-[signer.relay.dns01]
-provider = "cloudflare"
-
-[signer.relay.dns01.cloudflare]
-zone = "example.com"
-zone_id = "0f4c1c0e97b34a37a9e1a6f0d4b9c2f1"
-```
-
-Four differences from `rfc2136` are worth knowing before choosing it:
-
-- **One record is one POST; retracting it is two requests.** Cloudflare names a
-  record by an internal id, so a retraction lists the TXT records at the name,
-  deletes the id whose content is this challenge's value, and leaves every other
-  value at that name alone. Values are still appended and retracted one at a
-  time, so a wildcard and its base share a name here exactly as they do under
-  `rfc2136`.
-- **A publish that was refused but did land is recognised.** A retry of a
-  publish whose response was lost in transit can meet a refusal to hold a second
-  copy of a record Cloudflare already has. The provider then checks whether its
-  own value is at the name and, if it is, counts the record as published —
-  because it is, and failing the client's order over a refusal that no longer
-  applies would be worse than one extra request.
-- **Set `mode = "delay"` under propagation.** The API accepting a record is not
-  the edges serving it, and the upstream looks exactly once. See
-  [`[signer.relay.dns01.propagation]`](#signerrelaydns01propagation).
-- **It is an ordinary outbound HTTPS client**, so `dns.resolver` resolves it and
-  `[proxy]` carries it, like the upstream CA itself.
-
-The credential is a scoped **API token** (dashboard: My Profile → API Tokens)
-needing only `Zone / DNS / Edit` on the zone named. The legacy global API key is
-not supported: it authenticates the whole account, and Cloudflare is phasing it
-out. Nothing is contacted at startup — the zone id is configured rather than
-looked up, so an API outage cannot stop the server booting. The first issuance
-reports the failure instead, and the relay's job retries it.
+For an order with several names, every record is published first, the
+[propagation wait](#signerrelaydns01propagation) runs once, and only then is the
+upstream asked to validate each name. Every record is removed again afterwards,
+whether validation passed or not.
 
 #### DNS alias mode
 
-By default the record is written at `_acme-challenge.<domain>`, so the update
-credential needs write access to every zone an endpoint issues for. Alias mode
-moves the record to one name in a zone set aside for it, the way acme.sh's
+By default the record is written at `_acme-challenge.<domain>`, so the
+provider's credential needs write access to every zone an endpoint issues for.
+Alias mode moves the record to one name in a zone set aside for it, the way
+acme.sh's
 `--challenge-alias` does. Delegate each domain once with a CNAME, then point
 `zone` and `challenge_alias` at the alias zone:
 
@@ -201,7 +148,7 @@ _acme-challenge.api.example.org.  CNAME  _acme-challenge.acme-alias.net.
 [signer.relay.dns01]
 challenge_alias = "acme-alias.net."
 
-[signer.relay.dns01.rfc2136]
+[signer.relay.dns01.rfc2136]    # or the section of the provider in use
 zone = "acme-alias.net."
 ```
 
@@ -212,15 +159,9 @@ the CNAME, because this server's resolver need not see what the CA sees, and a
 record published at the wrong name invalidates the upstream authorization for
 good.
 
-Whichever provider is in use, the alias must lie inside that provider's own
-`zone`, checked by the same test every record is checked against. Whoever can
-write the alias name can pass `dns-01` for every domain pointing at it. Domains
-that must not share that power belong in separate endpoints, each with its own
-alias and credential.
-
-On Cloudflare, alias mode is also the way to keep the token's blast radius to
-one zone: every domain CNAMEs its `_acme-challenge` name into the alias zone,
-and the token is scoped to that zone alone.
+Whoever can write the alias name can pass `dns-01` for every domain pointing at
+it. Domains that must not share that power belong in separate endpoints, each
+with its own alias and credential.
 
 ### `http01`
 The proxy answers the upstream's `http-01` challenge by serving the key
@@ -415,108 +356,19 @@ Only consulted when `challenge_strategy = "dns01"`.
 
 **`provider`** (`String`) — *Default: `"rfc2136"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__PROVIDER`*
 
-DNS provider used to publish the upstream TXT record: `rfc2136`, which sends an
-RFC 2136 update signed with a TSIG key, or `cloudflare`, which calls
-Cloudflare's DNS API for a zone on Cloudflare's nameservers. Each reads its own
-section below and ignores the other's; an unrecognised value is a **startup
-error**.
+The [DNS provider](dns_providers.md) that publishes the upstream TXT record:
+`rfc2136`, `script`, `cloudflare`, `route53`, `google`, `digitalocean`,
+`linode`, `dnsimple` or `ovh`. Only that provider's section is read. Any other
+value is a startup error.
 
 **`challenge_alias`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CHALLENGE_ALIAS`*
 
 A domain, e.g. `acme-alias.net.`, under which every challenge record is
 published as `_acme-challenge.<alias>` — see [DNS alias mode](#dns-alias-mode).
 Empty publishes at each domain's own `_acme-challenge` name. The alias must lie
-inside the provider's own `zone`; one outside it, a wildcard, or a value that
-already starts with `_acme-challenge.` is a **startup error**.
-
-### `[signer.relay.dns01.rfc2136]`
-
-All default to `""` and are required once `provider = "rfc2136"` (the default).
-
-**`server`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER`*
-`host:port` of the nameserver accepting the dynamic update, e.g. `10.0.0.53:53`.
-This is the update target, distinct from `dns.resolver`, which governs
-*lookups*.
-
-**`zone`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE`*
-The zone the update is sent for, fully qualified with a trailing dot, e.g.
-`internal.company.com.`.
-
-**`tsig_key_name`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME`*
-Name of the TSIG key the update is signed with.
-
-**`tsig_key_secret`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET`*
-The TSIG shared secret, in **standard** base64 — note this differs from EAB
-secrets, which are base64url. A value that is not valid base64 is a **startup
-error**, not a runtime one. This key is legitimately long-lived, so unlike a
-one-shot EAB credential it belongs in configuration; still prefer the
-environment variable over a file on disk.
-
-**`tsig_algorithm`** (`String`) — *Default: `""` (read as `hmac-sha256`) | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM`*
-The TSIG algorithm: `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Must match
-the key as your nameserver defines it.
-
-Records are added and removed by value, so other TXT values at the same name —
-another order's for that name, or ones this server did not write — are left
-alone. The challenge name must lie inside `zone`; one outside it is refused
-before anything is sent.
-
-Updates are sent over UDP and retried over TCP when the response is truncated —
-a TSIG-signed update readily exceeds 512 bytes, so the TCP path is a normal
-occurrence rather than an edge case.
-Only a UDP answer from `server` itself is accepted.
-
-A successful answer counts only when it is TSIG-signed by the configured key,
-for this update, within the server's time window (RFC 8945); anything else fails
-the update. A refusal is reported as the server sent it, with its TSIG error
-explained: `BADKEY` means the server does not know `tsig_key_name` under
-`tsig_algorithm`, `BADSIG` that `tsig_key_secret` does not match, and `BADTIME`
-that the two clocks disagree.
-
-### `[signer.relay.dns01.cloudflare]`
-
-All three default to `""` and are required once `provider = "cloudflare"`. Each
-missing one is a **startup error**, as is an `api_token` or `zone_id` carrying
-whitespace or a control character — a secrets-manager template that appends a
-newline would otherwise fail at the first issuance instead.
-
-**`api_token`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN`*
-
-**Sensitive.** A Cloudflare API token, sent as `Authorization: Bearer`. It needs
-`Zone / DNS / Edit` on `zone` and nothing else: publishing one challenge TXT
-record is the whole of what this server asks of it. The legacy global API key is
-not accepted, because it authenticates the whole account. Long-lived, since
-every issuance needs it, so it belongs in configuration as the TSIG secret does;
-prefer the environment variable over a file on disk.
-
-**`zone`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__ZONE`*
-
-The zone's apex name, e.g. `example.com`. A trailing dot is accepted and
-trimmed, since `[signer.relay.dns01.rfc2136]`'s `zone` is spelled with one and
-Cloudflare's own UI spells it without. Every challenge name must lie inside it,
-and one outside is refused before any request is sent.
-
-**`zone_id`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__ZONE_ID`*
-
-The zone's identifier, as Cloudflare's zone listing shows it. Configured rather
-than looked up from `zone`, so that an unreachable API is not a startup failure
-and a zone renamed or transferred under a running server fails with Cloudflare's
-own words naming the id, rather than this server guessing which zone was meant.
-
-Records are added and removed by value, as under `rfc2136`, so other TXT values
-at the same name are left alone — but through a different shape of request:
-Cloudflare identifies a record by an id, so a retraction is a listing followed
-by a delete of the ids whose content matches. A POST refused because the record
-already exists is checked against the name, and counts as published when this
-server's own value is there: that is a retry whose answer was lost, and the
-record the CA will look for exists.
-
-Records are published with a 60-second TTL, the shortest Cloudflare allows
-outside an Enterprise plan, for the same reason `rfc2136` publishes them with a
-short one: a challenge record is wanted for seconds. Each request has its own
-10-second budget; the relay's `poll_timeout_secs` still bounds the whole
-attempt, and a failed request is reported as the retryable failure the relay's
-job already treats it as.
+inside the provider's `zone`; one outside it, a wildcard, or a value that
+already starts with `_acme-challenge.` is a **startup error**. The `script`
+provider has no zone, so its alias is not checked.
 
 ### `[signer.relay.dns01.propagation]`
 
@@ -529,17 +381,19 @@ order and, at a public CA, counts against its failed-validation limit.
 
 `none` triggers the challenge right after the update succeeds, which is right
 when the update server is itself what the CA asks. `delay` sleeps `delay`
-first, for a provider that accepts an update before serving it — the
-`cloudflare` provider always, and an API behind an RFC 2136 bridge — or for
-secondaries that lag their primary. Any other value is a startup error.
+first, for a provider that accepts an update before serving it — every API
+provider does — or secondaries that lag their primary. Any other value is a
+startup error. Route 53 and Cloud DNS are also waited on until they report the
+change applied, before the delay starts.
 
 **`delay`** (`Duration`) — *Default: `"30s"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__DELAY`*
 
 Seconds to wait under `delay`; ignored under `none`. Zero is refused (use
 `none`), and so is a value not less than `poll_timeout`, which bounds the
-whole relay attempt. The delay runs once for **each name** in the order, so a
-multi-name order needs `poll_timeout` above the delay times the number of
-names plus the time the upstream takes.
+whole relay attempt. The delay runs **once per order**: every record is
+published first, then the relay waits, then it asks the upstream to validate
+each name in turn. `poll_timeout` still has to cover the delay plus the time
+the upstream takes over every name.
 
 The wait is a fixed delay rather than a poll of a public resolver on purpose. A
 CA resolves through the zone's authoritative nameservers itself, while a
