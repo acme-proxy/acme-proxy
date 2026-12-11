@@ -1,21 +1,22 @@
 //! DigitalOcean's domains API: a bearer token, records named by id.
 //!
-//! A publish is one `POST`. DigitalOcean holds duplicate records without
-//! complaint, so a retried publish may leave two copies of one value; a
-//! retraction lists the name's TXT records and deletes **every** id holding
-//! this value, which removes both. Records are created with a name relative
+//! A publish is one `POST` (a refused one is checked against the listing, as
+//! for every id-addressed provider; see `super::api::ApiClient::publish_txt`).
+//! DigitalOcean holds duplicate records without complaint, so a retried
+//! publish may leave two copies of one value; a retraction lists the name's
+//! TXT records and deletes **every** id holding this value, which removes
+//! both. Records are created with a name relative
 //! to the zone (`@` for the apex) and listed by their full name.
 
 use async_trait::async_trait;
 use hickory_proto::rr::Name;
-use hyper::Method;
 use serde_json::{Value, json};
 
 use acme_proxy_core::config::DigitalOceanConfig;
 use acme_proxy_net::http_client::Outbound;
 
-use super::api::{self, ApiClient, MAX_PAGES, RECORD_TTL, Secret};
-use super::{DnsUpdater, bare, check_in_zone, relative_name, txt_eq, zone_name};
+use super::api::{self, ApiClient, RECORD_TTL, Secret, TxtListing};
+use super::{DnsUpdater, bare, check_in_zone, relative_name, zone_name};
 
 const API_BASE: &str = "https://api.digitalocean.com/v2";
 const PAGE_SIZE: u32 = 200;
@@ -65,17 +66,6 @@ impl DigitalOceanUpdater {
     pub(crate) fn zone(&self) -> &Name {
         &self.zone
     }
-
-    async fn call(
-        &self,
-        method: Method,
-        url: &url::Url,
-        body: Option<Value>,
-    ) -> Result<Value, String> {
-        self.client
-            .bearer_json(&self.token, method, url, body, REFUSAL)
-            .await
-    }
 }
 
 #[async_trait]
@@ -93,53 +83,56 @@ impl DnsUpdater for DigitalOceanUpdater {
             "data": value,
             "ttl": RECORD_TTL,
         });
-        let url = api::url_with(&self.records, &[])?;
-        self.call(Method::POST, &url, Some(body)).await?;
-        Ok(())
+        let full = bare(&name);
+        let page_size = PAGE_SIZE.to_string();
+        let query = listing_query(&full, &page_size);
+        self.client
+            .publish_txt(&self.token, &self.listing(&full, &query), body, value)
+            .await
     }
 
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
-        let name = bare(&check_in_zone(&self.zone, name)?);
-        let mut ids = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let mut url = api::url_with(&self.records, &[])?;
-            url.query_pairs_mut()
-                .append_pair("type", "TXT")
-                .append_pair("name", &name)
-                .append_pair("per_page", &PAGE_SIZE.to_string())
-                .append_pair("page", &page.to_string());
-            let answer = self.call(Method::GET, &url, None).await?;
-            let listed = answer["domain_records"]
-                .as_array()
-                .ok_or_else(|| format!("{url} named no `domain_records` array"))?;
-            for record in listed {
-                if record["data"]
-                    .as_str()
-                    .is_some_and(|data| txt_eq(data, value))
-                {
-                    let id = record["id"]
-                        .as_u64()
-                        .ok_or_else(|| format!("{url} listed a record with no numeric id"))?;
-                    ids.push(id.to_string());
-                }
-            }
-            if answer["links"]["pages"]["next"].as_str().is_none() {
-                for id in &ids {
-                    let url = api::url_with(&self.records, &[id])?;
-                    self.call(Method::DELETE, &url, None).await?;
-                }
-                return Ok(());
-            }
+        let full = bare(&check_in_zone(&self.zone, name)?);
+        let page_size = PAGE_SIZE.to_string();
+        let query = listing_query(&full, &page_size);
+        self.client
+            .retract_txt(&self.token, &self.listing(&full, &query), value)
+            .await
+    }
+}
+
+/// The TXT records at `full`, filtered by DigitalOcean (which lists records by
+/// their full name).
+fn listing_query<'a>(full: &'a str, page_size: &'a str) -> [(&'a str, &'a str); 3] {
+    [("type", "TXT"), ("name", full), ("per_page", page_size)]
+}
+
+/// DigitalOcean links the next page while there is one.
+fn last_page(answer: &Value, _page: u32) -> bool {
+    answer["links"]["pages"]["next"].as_str().is_none()
+}
+
+impl DigitalOceanUpdater {
+    fn listing<'a>(&'a self, shown: &'a str, query: &'a [(&'a str, &'a str)]) -> TxtListing<'a> {
+        TxtListing {
+            provider: "digitalocean",
+            collection: &self.records,
+            shown,
+            query,
+            headers: &[],
+            page_parameter: "page",
+            items: "domain_records",
+            content: "data",
+            ours: &api::any_record,
+            last_page: &last_page,
+            pointers: REFUSAL,
         }
-        Err(format!(
-            "{} lists more than {MAX_PAGES} pages of TXT records at {name}; refusing to walk them",
-            self.records
-        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::api::MAX_PAGES;
     use super::super::stub::{Stub, json as canned};
     use super::*;
 
@@ -203,6 +196,21 @@ mod tests {
     }
 
     /// The name is relative to the zone; the apex is `@`.
+    /// A refused publish whose value is listed at the name anyway succeeds.
+    #[tokio::test]
+    async fn a_refused_publish_of_a_value_already_there_succeeds() {
+        let stub = Stub::start(vec![
+            canned(
+                422,
+                json!({"id": "unprocessable_entity", "message": "taken"}),
+            ),
+            page(json!([{"id": 7, "data": "digest"}]), false),
+        ])
+        .await;
+        updater(&stub).upsert_txt(NAME, "digest").await.unwrap();
+        assert_eq!(stub.targets().len(), 2);
+    }
+
     #[tokio::test]
     async fn a_publish_posts_a_relative_name() {
         let stub = Stub::start(vec![

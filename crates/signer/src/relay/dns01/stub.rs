@@ -351,6 +351,34 @@ mod transport {
         assert!(error.contains("exceeds"), "{error}");
     }
 
+    /// A body cut short (a connection reset mid-answer) is a transport
+    /// failure, not reported as an oversized answer.
+    #[tokio::test]
+    async fn a_body_cut_short_is_a_transport_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nonly ten b")
+                .await
+                .unwrap();
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let error = ApiClient::new(outbound())
+            .send(Method::GET, &url, &[], None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("failed while reading the response"),
+            "{error}"
+        );
+        assert!(!error.contains("exceeds"), "{error}");
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn an_unreachable_api_is_a_failure() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

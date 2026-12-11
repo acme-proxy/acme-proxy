@@ -24,7 +24,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Bytes;
 use hyper::header::{ACCEPT, CONNECTION, CONTENT_TYPE, HOST, USER_AGENT};
 use hyper::{Method, Request, StatusCode};
@@ -200,6 +200,41 @@ pub(crate) fn url_with(base: &str, segments: &[&str]) -> Result<Url, String> {
     Ok(url)
 }
 
+/// [`TxtListing::ours`] for a listing the provider already filtered.
+pub(crate) fn any_record(_: &Value) -> bool {
+    true
+}
+
+/// How an id-addressed provider (DigitalOcean, Linode, DNSimple) lists the
+/// TXT records at one name, for [`ApiClient::txt_ids`] and the publish and
+/// retraction built on it.
+pub(crate) struct TxtListing<'a> {
+    /// For the `provider` field of a log line.
+    pub(crate) provider: &'static str,
+    /// The records collection: listed with a `GET`, published to with a
+    /// `POST`, an id appended for a `DELETE`.
+    pub(crate) collection: &'a str,
+    /// The name, as an error message shows it.
+    pub(crate) shown: &'a str,
+    /// The filter and page size, as query pairs.
+    pub(crate) query: &'a [(&'a str, &'a str)],
+    /// Request headers besides the token (Linode's `X-Filter`).
+    pub(crate) headers: &'a [(&'a str, &'a str)],
+    /// The query parameter carrying the page number, from 1.
+    pub(crate) page_parameter: &'a str,
+    /// The member of the answer holding the page's records.
+    pub(crate) items: &'a str,
+    /// The member of a record holding its value.
+    pub(crate) content: &'a str,
+    /// A check on a record besides its value, for a listing the provider
+    /// does not filter by name and type itself.
+    pub(crate) ours: &'a (dyn Fn(&Value) -> bool + Sync),
+    /// Whether the answer for page `page` is the last.
+    pub(crate) last_page: &'a (dyn Fn(&Value, u32) -> bool + Sync),
+    /// Where the provider puts its words about a refusal; see [`checked`].
+    pub(crate) pointers: &'a [&'a str],
+}
+
 /// A client for one provider's API: TLS against the public roots, through the
 /// generation's resolver and proxy policy.
 pub(crate) struct ApiClient {
@@ -242,20 +277,167 @@ impl ApiClient {
         body: Option<Value>,
         pointers: &[&str],
     ) -> Result<Value, String> {
+        self.bearer_json_with(token, method, url, &[], body, pointers)
+            .await
+    }
+
+    /// [`bearer_json`](Self::bearer_json) with `extra` headers after the
+    /// authentication (Linode's `X-Filter`).
+    pub(crate) async fn bearer_json_with(
+        &self,
+        token: &Secret,
+        method: Method,
+        url: &Url,
+        extra: &[(&str, &str)],
+        body: Option<Value>,
+        pointers: &[&str],
+    ) -> Result<Value, String> {
         let deleting = method == Method::DELETE;
-        let authorization = format!("Bearer {}", token.expose());
-        let answer = self
-            .send(
-                method,
-                url,
-                &[("authorization", &authorization)],
-                body.map(|document| ("application/json", document.to_string().into_bytes())),
-            )
-            .await?;
+        let answer = self.bearer_send(token, method, url, extra, body).await?;
         if deleting && answer.status == StatusCode::NOT_FOUND {
             return Ok(Value::Null);
         }
         checked(url, &answer, pointers)
+    }
+
+    /// One bearer-authenticated request, answered whatever its status.
+    async fn bearer_send(
+        &self,
+        token: &Secret,
+        method: Method,
+        url: &Url,
+        extra: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Response, String> {
+        let authorization = format!("Bearer {}", token.expose());
+        let mut headers = vec![("authorization", authorization.as_str())];
+        headers.extend_from_slice(extra);
+        self.send(
+            method,
+            url,
+            &headers,
+            body.map(|document| ("application/json", document.to_string().into_bytes())),
+        )
+        .await
+    }
+
+    /// Publishes a record with one `POST` of `body` to `listing`'s
+    /// collection, keeping [`super::DnsUpdater::upsert_txt`]'s promise that
+    /// publishing a value already there succeeds.
+    ///
+    /// These providers do not say "already there" in one recognisable way (a
+    /// `400`, a `409`, or a duplicate accepted), and a publish whose answer was
+    /// lost is retried with the same value. So a refusal is checked against
+    /// the listing: the value present is a success. A `401` or `403` is not
+    /// checked, since the listing would be refused the same way.
+    pub(crate) async fn publish_txt(
+        &self,
+        token: &Secret,
+        listing: &TxtListing<'_>,
+        body: Value,
+        value: &str,
+    ) -> Result<(), String> {
+        let url = url_with(listing.collection, &[])?;
+        let answer = self
+            .bearer_send(token, Method::POST, &url, &[], Some(body))
+            .await?;
+        if answer.status.is_success() {
+            return Ok(());
+        }
+        let refusal = format!(
+            "{url} answered {}: {}",
+            answer.status,
+            detail(&answer, listing.pointers)
+        );
+        if matches!(
+            answer.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            return Err(refusal);
+        }
+        match self.txt_ids(token, listing, value).await {
+            Ok(ids) if !ids.is_empty() => {
+                tracing::debug!(
+                    event = "signer_relay_dns_01_record_found",
+                    outcome = "success",
+                    provider = listing.provider,
+                    name = %listing.shown,
+                    refusal = %refusal,
+                );
+                Ok(())
+            }
+            Ok(_) => Err(format!(
+                "{refusal}; and {} carries no such value now, so the record was not published",
+                listing.shown
+            )),
+            Err(check) => Err(format!(
+                "{refusal}; and the check for whether it exists anyway failed: {check}"
+            )),
+        }
+    }
+
+    /// Retracts every record in `listing` holding `value`: each id found is
+    /// deleted, a `404` counting as done.
+    pub(crate) async fn retract_txt(
+        &self,
+        token: &Secret,
+        listing: &TxtListing<'_>,
+        value: &str,
+    ) -> Result<(), String> {
+        for id in self.txt_ids(token, listing, value).await? {
+            let url = url_with(listing.collection, &[&id])?;
+            self.bearer_json(token, Method::DELETE, &url, None, listing.pointers)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The ids of the records in `listing` holding `value`, across at most
+    /// [`MAX_PAGES`] pages.
+    pub(crate) async fn txt_ids(
+        &self,
+        token: &Secret,
+        listing: &TxtListing<'_>,
+        value: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut ids = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let mut url = url_with(listing.collection, &[])?;
+            url.query_pairs_mut()
+                .extend_pairs(listing.query)
+                .append_pair(listing.page_parameter, &page.to_string());
+            let answer = self
+                .bearer_json_with(
+                    token,
+                    Method::GET,
+                    &url,
+                    listing.headers,
+                    None,
+                    listing.pointers,
+                )
+                .await?;
+            let listed = answer[listing.items]
+                .as_array()
+                .ok_or_else(|| format!("{url} named no `{}` array", listing.items))?;
+            for record in listed {
+                let holds = record[listing.content]
+                    .as_str()
+                    .is_some_and(|content| super::txt_eq(content, value));
+                if holds && (listing.ours)(record) {
+                    let id = record["id"]
+                        .as_u64()
+                        .ok_or_else(|| format!("{url} listed a record with no numeric id"))?;
+                    ids.push(id.to_string());
+                }
+            }
+            if (listing.last_page)(&answer, page) {
+                return Ok(ids);
+            }
+        }
+        Err(format!(
+            "{} lists more than {MAX_PAGES} pages of TXT records at {}; refusing to walk them",
+            listing.collection, listing.shown
+        ))
     }
 
     /// Sends one request and returns the answer, whatever its status.
@@ -329,7 +511,15 @@ impl ApiClient {
         let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
-            .map_err(|_| format!("the response from {url} exceeds {MAX_RESPONSE_BYTES} bytes"))?
+            .map_err(|error| {
+                if error.is::<LengthLimitError>() {
+                    format!("the response from {url} exceeds {MAX_RESPONSE_BYTES} bytes")
+                } else {
+                    // A connection reset mid-body, say: a transport failure,
+                    // not an oversized answer.
+                    format!("{verb} {url} failed while reading the response: {error}")
+                }
+            })?
             .to_bytes();
         Ok(Response { status, body })
     }

@@ -36,9 +36,7 @@
 //! Static keys only: no instance metadata, no STS role assumption, and the
 //! commercial partition only (`route53.amazonaws.com`).
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use hickory_proto::rr::Name;
@@ -52,7 +50,8 @@ use acme_proxy_net::http_client::{Destination, Outbound};
 
 use super::api::{self, ApiClient, RECORD_TTL, Response, Secret};
 use super::{
-    DnsUpdater, SetChange, Settle, TxtSet, check_in_zone, plan_add, plan_remove, zone_name,
+    DnsUpdater, PendingChanges, SetChange, Settle, TxtSet, await_change, check_in_zone, plan_add,
+    plan_remove, zone_name,
 };
 
 const API_BASE: &str = "https://route53.amazonaws.com/2013-04-01";
@@ -88,7 +87,7 @@ pub(crate) struct Route53Updater {
     /// Pause between read-modify-write rounds; zero in tests.
     backoff: Duration,
     /// The change that published each `(name, value)`, for `await_applied`.
-    changes: Mutex<HashMap<(String, String), String>>,
+    changes: PendingChanges,
 }
 
 impl Route53Updater {
@@ -141,7 +140,7 @@ impl Route53Updater {
             client: ApiClient::new(outbound),
             settle,
             backoff: Duration::from_millis(500),
-            changes: Mutex::default(),
+            changes: PendingChanges::default(),
         })
     }
 
@@ -315,10 +314,7 @@ impl DnsUpdater for Route53Updater {
             .read_modify_write(&fqdn, |current| plan_add(current, value, RECORD_TTL))
             .await?;
         if let Some(id) = change {
-            self.changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert((fqdn, value.to_string()), id);
+            self.changes.submitted(&fqdn, value, id);
         }
         Ok(())
     }
@@ -327,12 +323,7 @@ impl DnsUpdater for Route53Updater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
-        // A change never awaited (a later publish failed, or the attempt was
-        // cut off) is forgotten with its record, not kept for the process's life.
-        self.changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&(fqdn.clone(), value.to_string()));
+        self.changes.take(&fqdn, value);
         self.read_modify_write(&fqdn, |current| plan_remove(current, value))
             .await?;
         Ok(())
@@ -342,47 +333,35 @@ impl DnsUpdater for Route53Updater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
-        let Some(id) = self
-            .changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&(fqdn.clone(), value.to_string()))
-        else {
+        let Some((id, submitted)) = self.changes.take(&fqdn, value) else {
             return Ok(());
         };
-        let started = Instant::now();
-        loop {
-            let (url, answer) = self
-                .call(Method::GET, &format!("/change/{id}"), &[], None)
-                .await?;
-            if !answer.status.is_success() {
-                return Err(format!(
-                    "{url} answered {}: {}",
-                    answer.status,
-                    refusal(&answer).message
-                ));
-            }
-            let xml = String::from_utf8_lossy(&answer.body);
-            match element(&xml, "Status") {
-                Some("INSYNC") => return Ok(()),
-                Some("PENDING") => {}
-                other => return Err(format!("{url} reported the change as {other:?}")),
-            }
-            if started.elapsed() >= self.settle.timeout {
-                return Err(format!(
-                    "change {id} for {fqdn} was still PENDING after {:?}",
-                    self.settle.timeout
-                ));
-            }
-            debug!(
-                event = "signer_relay_dns_01_change_awaited",
-                outcome = "progress",
-                provider = "route53",
-                name = %fqdn,
-                change_id = %id,
-            );
-            tokio::time::sleep(self.settle.interval).await;
-        }
+        let path = format!("/change/{id}");
+        await_change(
+            self.settle,
+            submitted,
+            "route53",
+            &fqdn,
+            &id,
+            "PENDING",
+            || async {
+                let (url, answer) = self.call(Method::GET, &path, &[], None).await?;
+                if !answer.status.is_success() {
+                    return Err(format!(
+                        "{url} answered {}: {}",
+                        answer.status,
+                        refusal(&answer).message
+                    ));
+                }
+                let xml = String::from_utf8_lossy(&answer.body);
+                match element(&xml, "Status") {
+                    Some("INSYNC") => Ok(true),
+                    Some("PENDING") => Ok(false),
+                    other => Err(format!("{url} reported the change as {other:?}")),
+                }
+            },
+        )
+        .await
     }
 }
 
@@ -438,20 +417,25 @@ fn refusal(answer: &Response) -> Refusal {
         (Some(code), true) => api::quoted(code),
         (None, _) => answer.excerpt(),
     };
-    Refusal {
-        retry: matches!(
-            code,
-            // `ThrottlingException` is the documented code; `Throttling` is what
-            // older answers and AWS's SDKs also retry on.
-            Some(
-                "InvalidChangeBatch"
-                    | "PriorRequestNotComplete"
-                    | "Throttling"
-                    | "ThrottlingException"
-            )
-        ),
-        message,
-    }
+    let retry = match code {
+        // Only a lost compare-and-swap: the set changed between the read and
+        // the write. Every other `InvalidChangeBatch` (a name the zone does
+        // not permit, an unusable value) says the same on the next read.
+        Some("InvalidChangeBatch") => messages.iter().any(|message| {
+            [
+                "but it was not found",
+                "do not match the current values",
+                "but it already exists",
+            ]
+            .iter()
+            .any(|race| message.contains(race))
+        }),
+        // `ThrottlingException` is the documented code; `Throttling` is what
+        // older answers and AWS's SDKs also retry on.
+        Some("PriorRequestNotComplete" | "Throttling" | "ThrottlingException") => true,
+        _ => false,
+    };
+    Refusal { retry, message }
 }
 
 /// The text of the first `<tag>…</tag>` in `xml`. Route 53's answers carry no
@@ -677,8 +661,6 @@ mod tests {
         )
     }
 
-    /// AWS's published SigV4 test suite (`aws-sig-v4-test-suite`), whose
-    /// fixed credentials, date, region and service these are.
     /// Every secret can come from its `*_file` alone, trimmed of its newline,
     /// and lands in the field it names.
     #[test]
@@ -692,6 +674,8 @@ mod tests {
         assert_eq!(updater.secret_access_key.expose(), "from-file");
     }
 
+    /// AWS's published SigV4 test suite (`aws-sig-v4-test-suite`), whose
+    /// fixed credentials, date, region and service these are.
     #[test]
     fn the_signature_matches_aws_test_vectors() {
         let sign = |method, query: &[(&str, &str)]| {
@@ -806,7 +790,43 @@ mod tests {
             assert!(authorization.contains("/us-east-1/route53/aws4_request"));
             assert!(request.header("x-amz-date").is_some());
             assert!(!request.raw().contains(SECRET));
+            assert_signed_as_sent(request);
         }
+    }
+
+    /// The signature recomputed from the request as the stub received it:
+    /// its method, path and query as on the request line, its `Host`, its
+    /// `x-amz-date` and its body. The test vectors prove `sigv4`; this proves
+    /// it was fed what was sent (a path spelled differently on the wire, such
+    /// as the `rrset/` trailing slash, would fail here).
+    fn assert_signed_as_sent(request: &super::super::stub::Seen) {
+        let target = request.target();
+        let (method, rest) = target.split_once(' ').unwrap();
+        let (path, raw_query) = rest.split_once('?').unwrap_or((rest, ""));
+        let pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
+            .into_owned()
+            .collect();
+        let query: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let expected = sigv4(&Signing {
+            method,
+            path,
+            query: &query,
+            host: request.header("host").unwrap(),
+            amz_date: request.header("x-amz-date").unwrap(),
+            payload: request.body.as_bytes(),
+            region: REGION,
+            service: SERVICE,
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: SECRET,
+        });
+        assert_eq!(
+            request.header("authorization").unwrap(),
+            expected,
+            "{target}"
+        );
     }
 
     /// A change retracted before it was awaited is forgotten with its record:
@@ -823,7 +843,7 @@ mod tests {
         let updater = updater(&stub);
         updater.upsert_txt(NAME, "digest").await.unwrap();
         updater.delete_txt(NAME, "digest").await.unwrap();
-        assert!(updater.changes.lock().unwrap().is_empty());
+        assert!(updater.changes.is_empty());
         updater.await_applied(NAME, "digest").await.unwrap();
         assert_eq!(stub.requests().len(), 4, "nothing left to await");
     }
@@ -967,6 +987,30 @@ mod tests {
         }
         for code in ["InvalidInput", "NoSuchHostedZone", "AccessDenied"] {
             assert!(!refusal(&answer(code)).retry, "{code}");
+        }
+
+        // `InvalidChangeBatch` only when it says the set moved underneath.
+        let batch = |message: &str| Response {
+            status: hyper::StatusCode::BAD_REQUEST,
+            body: format!(
+                "<InvalidChangeBatch xmlns=\"x\"><Messages><Message>{message}</Message>\
+                 </Messages></InvalidChangeBatch>"
+            )
+            .into(),
+        };
+        for raced in [
+            "Tried to delete resource record set [name='a.', type='TXT'] but it was not found",
+            "Tried to delete resource record set [name='a.', type='TXT'] but the values \
+             provided do not match the current values",
+            "Tried to create resource record set [name='a.', type='TXT'] but it already exists",
+        ] {
+            assert!(refusal(&batch(raced)).retry, "{raced}");
+        }
+        for permanent in [
+            "RRSet with DNS name a. is not permitted in zone example.com.",
+            "Invalid Resource Record: FATAL problem: TXTRDATATooLong",
+        ] {
+            assert!(!refusal(&batch(permanent)).retry, "{permanent}");
         }
     }
 

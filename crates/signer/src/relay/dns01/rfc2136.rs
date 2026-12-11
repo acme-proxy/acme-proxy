@@ -60,22 +60,29 @@ impl Rfc2136Updater {
         }
         let server: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(&cfg.server)
             .map_err(|error| {
-                anyhow::anyhow!("rfc2136.server ({}) failed to resolve: {error}", cfg.server)
+                anyhow::anyhow!(
+                    "signer.relay.dns01.rfc2136.server ({}) failed to resolve: {error}",
+                    cfg.server
+                )
             })?
             .next()
             .ok_or_else(|| {
-                anyhow::anyhow!("rfc2136.server ({}) resolved to no addresses", cfg.server)
+                anyhow::anyhow!(
+                    "signer.relay.dns01.rfc2136.server ({}) resolved to no addresses",
+                    cfg.server
+                )
             })?;
 
-        let zone = Name::from_utf8(&cfg.zone).map_err(|error| {
-            anyhow::anyhow!("rfc2136.zone ({}) is not a DNS name: {error}", cfg.zone)
-        })?;
+        // The one zone check every provider makes, so `rfc2136` refuses the
+        // same spellings the API providers do.
+        let zone = super::zone_name(&cfg.zone, "signer.relay.dns01.rfc2136.zone")?;
 
         if cfg.tsig_key_name.is_empty() {
             anyhow::bail!("signer.relay.dns01.rfc2136.tsig_key_name is not set");
         }
-        let key_name = Name::from_utf8(&cfg.tsig_key_name)
-            .map_err(|error| anyhow::anyhow!("rfc2136.tsig_key_name is not a DNS name: {error}"))?;
+        let key_name = Name::from_utf8(&cfg.tsig_key_name).map_err(|error| {
+            anyhow::anyhow!("signer.relay.dns01.rfc2136.tsig_key_name is not a DNS name: {error}")
+        })?;
 
         // TSIG secrets are conventionally handed out as standard base64 (that
         // is what `dnssec-keygen` and every BIND config use), unlike the EAB
@@ -85,9 +92,9 @@ impl Rfc2136Updater {
             &cfg.tsig_key_secret_file,
             "signer.relay.dns01.rfc2136.tsig_key_secret_file",
         )?;
-        let secret = BASE64_STANDARD
-            .decode(encoded.trim())
-            .map_err(|error| anyhow::anyhow!("rfc2136.tsig_key_secret is not base64: {error}"))?;
+        let secret = BASE64_STANDARD.decode(encoded.trim()).map_err(|error| {
+            anyhow::anyhow!("signer.relay.dns01.rfc2136.tsig_key_secret is not base64: {error}")
+        })?;
         if secret.is_empty() {
             anyhow::bail!("signer.relay.dns01.rfc2136.tsig_key_secret is empty");
         }
@@ -390,12 +397,21 @@ mod tests {
                 Box::new(|c: &mut Rfc2136Config| c.server = String::new()),
             ),
             (
-                "failed to resolve",
+                "signer.relay.dns01.rfc2136.server (not-an-address) failed to resolve",
                 Box::new(|c: &mut Rfc2136Config| c.server = "not-an-address".to_string()),
             ),
             (
-                "rfc2136.zone",
-                // A label longer than 63 octets is not a DNS name.
+                "signer.relay.dns01.rfc2136.zone is not set",
+                Box::new(|c: &mut Rfc2136Config| c.zone = String::new()),
+            ),
+            (
+                "signer.relay.dns01.rfc2136.zone (zone example) is not a DNS name",
+                Box::new(|c: &mut Rfc2136Config| c.zone = "zone example".to_string()),
+            ),
+            (
+                "signer.relay.dns01.rfc2136.zone",
+                // Every character allowed, but a label longer than 63 octets
+                // is not a DNS name: the `Name::from_utf8` half of the check.
                 Box::new(|c: &mut Rfc2136Config| c.zone = format!("{}.example", "a".repeat(64))),
             ),
             (
@@ -403,7 +419,7 @@ mod tests {
                 Box::new(|c: &mut Rfc2136Config| c.tsig_key_name = String::new()),
             ),
             (
-                "tsig_key_name is not a DNS name",
+                "signer.relay.dns01.rfc2136.tsig_key_name is not a DNS name",
                 Box::new(|c: &mut Rfc2136Config| {
                     c.tsig_key_name = format!("{}.example", "k".repeat(64))
                 }),
@@ -793,6 +809,20 @@ mod tests {
         let updater = updater_for("127.0.0.1:1".parse().unwrap());
         assert!(updater.upsert_txt("not a dns name", "v").await.is_err());
         assert!(updater.delete_txt("not a dns name", "v").await.is_err());
+    }
+
+    /// A value longer than one 255-octet character-string is refused before
+    /// the socket, with the name it was for. A dns-01 digest is 43 octets, so
+    /// only a caller bug gets here; the message must still say what it is.
+    #[tokio::test]
+    async fn an_overlong_value_fails_before_the_socket() {
+        let updater = updater_for("127.0.0.1:1".parse().unwrap());
+        let error = updater
+            .upsert_txt("_acme-challenge.example.org.", &"v".repeat(256))
+            .await
+            .unwrap_err();
+        assert!(error.contains("not a valid character-string"), "{error}");
+        assert!(error.contains("_acme-challenge.example.org"), "{error}");
     }
 
     /// A server that never answers must be given up on, not waited for

@@ -32,8 +32,6 @@
 //! Application Default Credentials (the metadata server, workload identity)
 //! are not supported: a key file is the one credential this reads.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -52,7 +50,8 @@ use acme_proxy_net::http_client::Outbound;
 
 use super::api::{self, ApiClient, RECORD_TTL, Response, Secret};
 use super::{
-    DnsUpdater, SetChange, Settle, TxtSet, check_in_zone, plan_add, plan_remove, zone_name,
+    DnsUpdater, PendingChanges, SetChange, Settle, TxtSet, await_change, check_in_zone, plan_add,
+    plan_remove, zone_name,
 };
 
 const API_BASE: &str = "https://dns.googleapis.com/dns/v1";
@@ -114,7 +113,7 @@ pub(crate) struct GoogleUpdater {
     backoff: Duration,
     token: tokio::sync::Mutex<Option<Token>>,
     /// The change that published each `(name, value)`, for `await_applied`.
-    changes: Mutex<HashMap<(String, String), String>>,
+    changes: PendingChanges,
 }
 
 impl GoogleUpdater {
@@ -174,7 +173,7 @@ impl GoogleUpdater {
             settle,
             backoff: Duration::from_millis(500),
             token: tokio::sync::Mutex::new(None),
-            changes: Mutex::default(),
+            changes: PendingChanges::default(),
         })
     }
 
@@ -274,29 +273,46 @@ impl GoogleUpdater {
 
     /// One authenticated request to the managed zone; the answer, whatever its
     /// status.
+    ///
+    /// A `401` drops the cached token and asks once more with a fresh one: a
+    /// token revoked or a key rotated would otherwise fail every call until
+    /// the cached token expired, up to an hour later.
     async fn call(
         &self,
         method: Method,
         url: &Url,
         body: Option<Value>,
     ) -> Result<(Response, Value), String> {
-        let token = self.access_token().await?;
-        let authorization = format!("Bearer {}", token.expose());
-        let answer = self
-            .client
-            .send(
-                method,
-                url,
-                &[("authorization", &authorization)],
-                body.map(|document| ("application/json", document.to_string().into_bytes())),
-            )
-            .await?;
+        let mut answer = self.send_once(method.clone(), url, body.as_ref()).await?;
+        if answer.status == StatusCode::UNAUTHORIZED {
+            *self.token.lock().await = None;
+            answer = self.send_once(method, url, body.as_ref()).await?;
+        }
         let document = if answer.status.is_success() {
             answer.json(url)?
         } else {
             Value::Null
         };
         Ok((answer, document))
+    }
+
+    /// One request under the current access token.
+    async fn send_once(
+        &self,
+        method: Method,
+        url: &Url,
+        body: Option<&Value>,
+    ) -> Result<Response, String> {
+        let token = self.access_token().await?;
+        let authorization = format!("Bearer {}", token.expose());
+        self.client
+            .send(
+                method,
+                url,
+                &[("authorization", &authorization)],
+                body.map(|document| ("application/json", document.to_string().into_bytes())),
+            )
+            .await
     }
 
     /// `path` under the managed zone, with `query` — and no stray `?` when
@@ -409,10 +425,7 @@ impl DnsUpdater for GoogleUpdater {
             .read_modify_write(&fqdn, |current| plan_add(current, value, RECORD_TTL))
             .await?
         {
-            self.changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert((fqdn, value.to_string()), id);
+            self.changes.submitted(&fqdn, value, id);
         }
         Ok(())
     }
@@ -421,12 +434,7 @@ impl DnsUpdater for GoogleUpdater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
-        // A change never awaited (a later publish failed, or the attempt was
-        // cut off) is forgotten with its record, not kept for the process's life.
-        self.changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&(fqdn.clone(), value.to_string()));
+        self.changes.take(&fqdn, value);
         self.read_modify_write(&fqdn, |current| plan_remove(current, value))
             .await?;
         Ok(())
@@ -436,48 +444,37 @@ impl DnsUpdater for GoogleUpdater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
-        let Some(id) = self
-            .changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&(fqdn.clone(), value.to_string()))
-        else {
+        let Some((id, submitted)) = self.changes.take(&fqdn, value) else {
             return Ok(());
         };
         let mut url = self.url("/changes", &[])?;
         url.path_segments_mut()
             .map_err(|()| format!("{} cannot take a change id", self.base))?
             .push(&id);
-        let started = Instant::now();
-        loop {
-            let (answer, document) = self.call(Method::GET, &url, None).await?;
-            if !answer.status.is_success() {
-                return Err(format!(
-                    "{url} answered {}: {}",
-                    answer.status,
-                    refusal_detail(&answer)
-                ));
-            }
-            match document["status"].as_str() {
-                Some("done") => return Ok(()),
-                Some("pending") => {}
-                other => return Err(format!("{url} reported the change as {other:?}")),
-            }
-            if started.elapsed() >= self.settle.timeout {
-                return Err(format!(
-                    "change {id} for {fqdn} was still pending after {:?}",
-                    self.settle.timeout
-                ));
-            }
-            debug!(
-                event = "signer_relay_dns_01_change_awaited",
-                outcome = "progress",
-                provider = "google",
-                name = %fqdn,
-                change_id = %id,
-            );
-            tokio::time::sleep(self.settle.interval).await;
-        }
+        await_change(
+            self.settle,
+            submitted,
+            "google",
+            &fqdn,
+            &id,
+            "pending",
+            || async {
+                let (answer, document) = self.call(Method::GET, &url, None).await?;
+                if !answer.status.is_success() {
+                    return Err(format!(
+                        "{url} answered {}: {}",
+                        answer.status,
+                        refusal_detail(&answer)
+                    ));
+                }
+                match document["status"].as_str() {
+                    Some("done") => Ok(true),
+                    Some("pending") => Ok(false),
+                    other => Err(format!("{url} reported the change as {other:?}")),
+                }
+            },
+        )
+        .await
     }
 }
 
@@ -487,6 +484,10 @@ fn read_key_file(path: &str) -> anyhow::Result<ServiceAccount> {
     let path = api::required(path, KEY)?;
     let text = std::fs::read_to_string(&path)
         .map_err(|error| anyhow::anyhow!("{KEY}: cannot read {path}: {error}"))?;
+    acme_proxy_core::pemfile::warn_if_key_is_readable(
+        "signer_relay_dns_01_key_permissive",
+        std::path::Path::new(&path),
+    );
     // serde's message quotes no value it was given, so it cannot leak the key.
     let file: KeyFile = serde_json::from_str(&text)
         .map_err(|error| anyhow::anyhow!("{KEY} ({path}) is not a service-account key: {error}"))?;
@@ -809,6 +810,33 @@ mod tests {
         assert_eq!(targets[2], "POST /token");
     }
 
+    /// A cached token refused with a `401` (revoked, or the key rotated) is
+    /// dropped and the call made once more with a fresh one, rather than
+    /// failing every call until it expires. Once: a second `401` is an error.
+    #[tokio::test]
+    async fn a_token_refused_mid_life_is_replaced_once() {
+        let dir = TempDir::new("google-token-revoked");
+        let unauthorized = || refused(401, "UNAUTHENTICATED", "token revoked");
+        let stub = Stub::start(vec![token(), unauthorized(), token(), no_rrsets()]).await;
+        updater(&stub, &dir)
+            .await
+            .delete_txt(NAME, "digest")
+            .await
+            .unwrap();
+        let targets = stub.targets();
+        assert_eq!(targets.len(), 4);
+        assert_eq!(targets[2], "POST /token");
+
+        let stub = Stub::start(vec![token(), unauthorized(), token(), unauthorized()]).await;
+        let error = updater(&stub, &dir)
+            .await
+            .delete_txt(NAME, "digest")
+            .await
+            .unwrap_err();
+        assert!(error.contains("token revoked"), "{error}");
+        assert_eq!(stub.targets().len(), 4);
+    }
+
     #[tokio::test]
     async fn a_refused_exchange_names_the_account_and_oauths_reason() {
         let dir = TempDir::new("google-token-refused");
@@ -967,6 +995,35 @@ mod tests {
         stub.assert_spent();
     }
 
+    /// An error document without a message (or no JSON at all) is quoted
+    /// from the body itself, never reported as an empty reason.
+    #[tokio::test]
+    async fn a_refusal_without_a_message_quotes_the_body() {
+        let dir = TempDir::new("google-no-message");
+        for (answer, expected) in [
+            (
+                canned(
+                    400,
+                    json!({"error": {"code": 400, "status": "INVALID_ARGUMENT"}}),
+                ),
+                "INVALID_ARGUMENT",
+            ),
+            (
+                text(502, "text/html", "<html>bad gateway</html>"),
+                "bad gateway",
+            ),
+        ] {
+            let stub = Stub::start(vec![token(), no_rrsets(), answer]).await;
+            let error = updater(&stub, &dir)
+                .await
+                .upsert_txt(NAME, "digest")
+                .await
+                .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            stub.assert_spent();
+        }
+    }
+
     /// The key file's `token_uri` is never contacted, even when it points
     /// somewhere reachable: a key file cannot send the signed assertion away.
     #[tokio::test]
@@ -1047,7 +1104,7 @@ mod tests {
         let updater = updater(&stub, &dir).await;
         updater.upsert_txt(NAME, "digest").await.unwrap();
         updater.delete_txt(NAME, "digest").await.unwrap();
-        assert!(updater.changes.lock().unwrap().is_empty());
+        assert!(updater.changes.is_empty());
         updater.await_applied(NAME, "digest").await.unwrap();
         assert_eq!(stub.requests().len(), 5, "nothing left to await");
     }

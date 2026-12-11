@@ -495,7 +495,9 @@ fn merge_values(base: &::config::Value, overlay: &::config::Value) -> ::config::
 pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Reads a secret that may come from a file: `file` wins when set, trimmed of
-/// trailing whitespace (an editor's newline is not part of a password).
+/// trailing whitespace (an editor's newline is not part of a password). A
+/// file readable beyond its owner is read anyway, with a warning
+/// (`server_secret_file_permissive`), as a private key is.
 ///
 /// The one rule for every `*_file` key beside a secret — the web admin's
 /// identity providers and the relay's DNS providers both read through it.
@@ -507,6 +509,10 @@ pub fn read_secret(inline: &str, file: &str, setting: &str) -> anyhow::Result<St
     }
     let contents = std::fs::read_to_string(file.trim())
         .map_err(|error| anyhow::anyhow!("{setting}: cannot read {}: {error}", file.trim()))?;
+    crate::pemfile::warn_if_key_is_readable(
+        "server_secret_file_permissive",
+        std::path::Path::new(file.trim()),
+    );
     Ok(contents.trim_end().to_string())
 }
 
@@ -528,6 +534,52 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(missing.starts_with("a.b.token_file"), "{missing}");
+    }
+
+    /// A secret file others can read is still read, and warned about once
+    /// under `server_secret_file_permissive`; one only its owner reads is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_readable_by_others_is_warned_about() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct Events(Arc<Mutex<Vec<String>>>);
+        impl tracing::field::Visit for Events {
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    self.0.lock().unwrap().push(value.to_string());
+                }
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                event.record(&mut self.clone());
+            }
+        }
+
+        let dir = crate::testutil::TempDir::new("config-secret-mode");
+        let path = dir.path().join("secret");
+        std::fs::write(&path, "s3cret\n").unwrap();
+        let file = path.to_str().unwrap();
+        let events = Events::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_secret("", file, "k").unwrap(), "s3cret");
+        assert!(events.0.lock().unwrap().is_empty());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_secret("", file, "k").unwrap(), "s3cret");
+        assert_eq!(*events.0.lock().unwrap(), ["server_secret_file_permissive"]);
     }
 
     /// A throwaway directory holding one `config.toml`, removed on drop.

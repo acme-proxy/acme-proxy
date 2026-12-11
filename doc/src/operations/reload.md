@@ -148,7 +148,9 @@ mid-reload still gets it.
 
 A backend whose section did not move is not rebuilt at all. That matters most
 with `key_source = "pkcs11"`: an ordinary reload does not log in to the token
-again.
+again. A secret read from a file (a DNS provider's `*_file`, the PKCS#11
+`pin_file`) counts by its contents, so rotating the file in place and sending
+`SIGHUP` rebuilds the backend with the new credential.
 
 Two edges:
 

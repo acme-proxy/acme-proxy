@@ -132,7 +132,11 @@ migrated configuration before restarting.
   script for any other host. Each is configured under
   `[signer.relay.dns01.<provider>]`, writes only inside its configured `zone`,
   adds and removes one value at a time, and takes every secret from a `*_file`
-  sibling as well as inline. See the book's DNS Providers page. The Cloudflare
+  sibling as well as inline. A publish refused or lost in transport is checked
+  against the provider's listing before it fails, so a retried publish whose
+  first answer was lost succeeds; Route 53 and Cloud DNS wait for their
+  changes within one `poll_timeout` per order, not one per name. See the
+  book's DNS Providers page. The Cloudflare
   provider builds on the one Jasper V. (@axodouble) contributed in #53.
   **The seven API providers have not yet run against their real services**:
   each is written from, and re-checked against, its official API reference,
@@ -190,6 +194,9 @@ migrated configuration before restarting.
 
 ### Changed
 
+- **A secret file readable beyond its owner is warned about**
+  (`server_secret_file_permissive`), as a private key already was: every
+  `*_file` secret key, read anyway.
 - **A multi-name relayed order waits for propagation once**, not once per
   name: every `dns-01` record is published first, the delay runs once, then
   each name is validated, and every record is removed afterwards. A failed
@@ -207,7 +214,14 @@ migrated configuration before restarting.
   The job's per-attempt timeout (`signer.relay.poll_timeout`) cut the attempt
   off before its cleanup ran, and the next attempt skipped the authorization,
   so the TXT record stayed at the name for good. A publish that answered an
-  error is retracted too, since a provider may have written it anyway.
+  error is retracted too, since a provider may have written it anyway. The
+  next attempt waits for such a retraction to finish before it publishes, so
+  the late retraction cannot delete the record that attempt publishes again.
+- **A secret rotated in its file is picked up on `SIGHUP`.** A signer was
+  reused across a reload when its configuration read the same, so a new
+  secret written to the same `*_file` path (a TSIG key, a DNS provider token,
+  a PKCS#11 `pin_file`) reached the server only on a restart. A `*_file` now
+  counts by its contents.
 
 ## [0.7.0] — 2026-10-25
 
