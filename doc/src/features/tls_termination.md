@@ -73,3 +73,105 @@ other.
 Unlike the ACME listener, TLS here is **not optional once the panel leaves
 loopback** — startup refuses that combination outright. See
 [Web Admin](../operations/webadmin.md#binding-to-a-real-interface).
+
+## Certificates from an endpoint
+
+A self-signed certificate is enough for a lab, not for clients that verify. With
+`[server.tls.acme]`, `acme-proxy` obtains the listener's certificate from one of
+its own endpoints and renews it, with no certbot beside it.
+
+```toml
+[server]
+base_url = "https://acme.int.example.com"
+
+[server.tls]
+enabled = true
+
+[server.tls.acme]
+endpoint = "public"   # an [endpoints.<name>] of this server
+```
+
+Any signer works:
+
+- **`local_ca`**: the listener gets a certificate from the server's own CA,
+  trusted wherever that CA is.
+- **`relay`**: the order is relayed to the upstream (Let's Encrypt, Google
+  Trust Services), which proves control with the relay's own challenge
+  strategy. An internal server can get a publicly trusted certificate this way,
+  with `dns-01` over RFC 2136 and no inbound access from the internet. See
+  [Relay](../signers/relay.md).
+- **`custom`**: your script is asked, like for any other order.
+
+`[admin.tls.acme]` does the same for the web admin listener.
+
+### How it works
+
+The process that serves the listener does the work: the `acme` role for the
+ACME listener, the `admin` role for the panel. A `worker`-only process does
+nothing here. Every check interval, and once at startup, it reads the
+certificate at `cert_path` and renews it when any of these holds:
+
+- the file is missing;
+- the certificate was not issued by the endpoint: self-signed, or supplied by
+  hand;
+- its names differ from the configured identifiers;
+- it was revoked;
+- it has entered its renewal window, the last third of its lifetime. This is
+  the window [ARI](renewal_info.md) suggests to clients.
+
+To renew, it generates a new P-256 key and writes it to `<key_path>.next`
+(`0600`). It then places an order at the endpoint. That order is an ordinary
+order: the worker signs it through the endpoint's signer, and it shows up in
+`acme-proxy order list`, the audit trail and the expiry digest. It can be
+revoked like any other. Once the order is valid, the chain replaces
+`cert_path`, the new key replaces `key_path`, and the next connection is served
+the new certificate on the same socket.
+
+On a first start with no files, the listener starts on a self-signed
+certificate, which is replaced as soon as the worker has signed.
+
+A few rules hold:
+
+- **The key never leaves the host.** It is generated where it is served, and
+  it is never written to the database.
+- **The order needs no challenge.** Its authorizations are created valid,
+  because the configuration that names the identifiers is the authority. The
+  endpoint's filter policy is not consulted: it governs ACME clients, and most
+  of its rules ask about a client address this order does not have. The
+  endpoint still refuses what it would refuse any client: a name that is not a
+  DNS name, too many names, or a profile it does not offer. EAB is not
+  required.
+- **One account per listener.** The order belongs to an account keyed by the
+  listener's key, and each renewal rolls that account onto the new key.
+  Deactivating that account stops renewal, which is logged as
+  `tls_cert_renewal_failed`.
+- **A refused order is retried** one `check_interval` after it was placed, and
+  each refusal is logged once.
+- **With several instances**, each one gets its own certificate (see
+  [High availability](../getting_started/high_availability.md)). `cert_path`
+  must therefore not be shared between them.
+
+### Reference
+
+**`endpoint`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SERVER__TLS__ACME__ENDPOINT`, `ACME_PROXY_ADMIN__TLS__ACME__ENDPOINT`*
+
+The `[endpoints.<name>]` that issues the listener's certificate. Empty turns
+the feature off. Startup, and a reload, refuse a name that is not mounted, and
+refuse a set value while the listener's own `tls.enabled` is `false`.
+
+**`identifiers`** (`String array`) — *Default: `[]` | Env: `ACME_PROXY_SERVER__TLS__ACME__IDENTIFIERS`, `ACME_PROXY_ADMIN__TLS__ACME__IDENTIFIERS`*
+
+The DNS names the certificate is for. Empty means the host of the listener's
+base URL (`server.base_url` or `admin.base_url`). IP addresses are refused,
+since only `dns` identifiers are issued.
+
+**`profile`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SERVER__TLS__ACME__PROFILE`, `ACME_PROXY_ADMIN__TLS__ACME__PROFILE`*
+
+The [ACME profile](acme_profiles.md) asked of the endpoint's signer. Empty asks
+for none, so the signer's default applies.
+
+**`check_interval`** (`Duration`) — *Default: `"1h"` | Env: `ACME_PROXY_SERVER__TLS__ACME__CHECK_INTERVAL`, `ACME_PROXY_ADMIN__TLS__ACME__CHECK_INTERVAL`*
+
+How often the certificate is checked, and how long to wait before trying again
+after a refused order. A certificate inside its renewal window is renewed at
+the next check, so keep this well under a third of the certificate's lifetime.

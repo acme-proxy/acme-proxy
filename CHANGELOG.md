@@ -124,6 +124,18 @@ migrated configuration before restarting.
 
 ### Added
 
+- **A listener can get its own certificate from an endpoint** (#51).
+  `[server.tls.acme]` and `[admin.tls.acme]` name one of this server's
+  endpoints, and the process serving the listener obtains and renews
+  `cert_path`/`key_path` through it, without a restart. Every signer works,
+  including `relay` to a public CA with `dns-01`, so an internal server can
+  serve a publicly trusted certificate. The key is generated on the host that
+  serves it and never enters the database. The certificate is an ordinary
+  order, so it shows up in `order list`, the audit trail and the expiry digest.
+  See [TLS Termination](doc/src/features/tls_termination.md#certificates-from-an-endpoint).
+- A `worker`-only process no longer reads or generates the ACME listener's
+  certificate, since it serves no ACME listener.
+
 - **The configuration may be split across a drop-in directory.** Every `*.toml`
   file directly inside `config.d/` in the working directory, or in the
   directory `ACME_PROXY_CONFIG_DIR` names, is read after `config.toml` and

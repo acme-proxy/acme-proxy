@@ -239,7 +239,7 @@ pub struct OrderService<'a> {
 ///
 /// Checked before the account is resolved, so a malformed order is refused as
 /// malformed whoever sent it.
-fn validated_identifiers(
+pub(super) fn validated_identifiers(
     mut identifiers: Vec<Identifier>,
     endpoint: &Endpoint,
 ) -> Result<Vec<Identifier>, Problem> {
@@ -348,7 +348,7 @@ pub fn challenge_can_be_triggered(authz: &Authorization, order: &Order, now: i64
 /// `AcmeProfiles::resolve` for the rules. Run after the identifier and
 /// `replaces` checks: a relay may wait on its upstream to learn its offer, and
 /// a request refused for its names should not pay for that.
-async fn resolve_profile(
+pub(super) async fn resolve_profile(
     endpoint: &Endpoint,
     requested: Option<&str>,
 ) -> Result<Option<String>, Error> {

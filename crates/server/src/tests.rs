@@ -184,6 +184,94 @@ async fn a_tls_server_answers_over_a_real_handshake() {
         .expect("a clean shutdown is not an error");
 }
 
+/// The leaf a TLS listener at `addr` presents, read over a real handshake.
+async fn served_leaf(addr: SocketAddr) -> acme_proxy_net::tls::ServedCertificate {
+    use tokio_rustls::TlsConnector;
+    use tokio_rustls::rustls::pki_types::ServerName;
+
+    let client =
+        acme_proxy_net::challenge::tls_alpn_01::accept_any_client_config(&[b"http/1.1"]).unwrap();
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let tls = TlsConnector::from(client)
+        .connect(ServerName::try_from("localhost").unwrap(), stream)
+        .await
+        .unwrap();
+    let leaf = tls.get_ref().1.peer_certificates().unwrap()[0].clone();
+    acme_proxy_net::tls::inspect_leaf(&leaf).unwrap()
+}
+
+/// `[server.tls.acme]` and `[admin.tls.acme]` end to end, in an all-in-one
+/// process: both listeners start on a self-signed certificate, and the
+/// next connection on the same sockets is served one the endpoint's CA issued,
+/// recorded as an order like any other.
+#[tokio::test]
+async fn both_listeners_are_served_a_certificate_from_their_endpoint() {
+    let events = crate::listener_cert::tests::Events::default();
+    let _recording = events.install();
+    let dir = temp_dir();
+    let mut config = config_in(&dir, true);
+    config.server.base_url = "https://localhost:3000".to_string();
+    config.server.tls.acme.endpoint = "default".to_string();
+    config.admin.enabled = true;
+    config.admin.base_url = "https://localhost:3001".to_string();
+    config.admin.tls.enabled = true;
+    config.admin.tls.cert_path = dir.join("admin.pem").display().to_string();
+    config.admin.tls.key_path = dir.join("admin.key").display().to_string();
+    config.admin.tls.acme.endpoint = "default".to_string();
+    config.admin.tls.acme.identifiers = vec!["panel.localhost".to_string()];
+
+    let database = Arc::new(Database::connect_in_memory().await.unwrap());
+    let acme_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (acme_addr, admin_addr) = (
+        acme_listener.local_addr().unwrap(),
+        admin_listener.local_addr().unwrap(),
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(serve_on_with(
+        Arc::new(config),
+        database.clone(),
+        acme_listener,
+        Some(admin_listener),
+        None,
+        async {
+            let _ = rx.await;
+        },
+    ));
+
+    for (addr, name) in [(acme_addr, "localhost"), (admin_addr, "panel.localhost")] {
+        let issued = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let leaf = served_leaf(addr).await;
+                if acme_proxy_store::order::Order::find_by_cert_serial(
+                    "default",
+                    &leaf.serial,
+                    &database,
+                )
+                .await
+                .unwrap()
+                .is_some()
+                {
+                    return leaf;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the listener must be served its issued certificate");
+        assert_eq!(issued.names, vec![name.to_string()]);
+    }
+    assert!(!dir.join("server.key.next").exists());
+    assert!(!dir.join("admin.key.next").exists());
+    assert_eq!(events.count("tls_cert_reloaded"), 2);
+
+    tx.send(()).unwrap();
+    handle
+        .await
+        .unwrap()
+        .expect("a clean shutdown is not an error");
+}
+
 /// The three-listener path: one shutdown signal, three sockets, and
 /// each one serving only what belongs to it.
 ///

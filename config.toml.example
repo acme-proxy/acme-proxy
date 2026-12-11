@@ -30,10 +30,12 @@
 #   [database]                          the SQLite file or PostgreSQL server
 #   [server]                            listen socket, public URL, admission
 #   [server.tls]                        HTTPS on the ACME listener
+#   [server.tls.acme]                   its certificate, from an endpoint
 #   [admin]                             the web admin listener and its sessions
 #   [admin.notify]                      operator security notifications
 #   [admin.filter]                      who may reach the admin listener
 #   [admin.tls]                         HTTPS on the admin listener
+#   [admin.tls.acme]                    its certificate, from an endpoint
 #   [admin.auth]                        single sign-on: OpenID Connect, LDAP
 #   [nonce]                             replay-nonce freshness
 #   [audit]                             reverse lookups and trail retention
@@ -131,6 +133,19 @@ key_path  = "server.key"            # ACME_PROXY_SERVER__TLS__KEY_PATH
 # Budget for one TLS handshake. A client that stalls part-way through is dropped
 # once it elapses; handshakes run concurrently, so this never delays anyone else.
 handshake_timeout = "10s"           # ACME_PROXY_SERVER__TLS__HANDSHAKE_TIMEOUT
+
+[server.tls.acme]
+# Obtain and renew cert_path/key_path from one of this server's own endpoints:
+# local_ca, custom, or relay to a public CA. The process serving the listener
+# generates the key (never stored in the database), the worker signs the order,
+# and the new certificate is served without a restart. Empty is off.
+endpoint = ""                       # ACME_PROXY_SERVER__TLS__ACME__ENDPOINT
+# DNS names to ask for. Empty means the host of server.base_url.
+identifiers = []                    # ACME_PROXY_SERVER__TLS__ACME__IDENTIFIERS
+# ACME profile asked of the endpoint's signer. Empty asks for none.
+profile = ""                        # ACME_PROXY_SERVER__TLS__ACME__PROFILE
+# How often the certificate is checked, and the wait after a refused order.
+check_interval = "1h"               # ACME_PROXY_SERVER__TLS__ACME__CHECK_INTERVAL
 
 [admin]
 # The web admin interface: a SECOND listener, on its own socket, serving no
@@ -252,6 +267,14 @@ cert_path = "admin.pem"             # ACME_PROXY_ADMIN__TLS__CERT_PATH
 key_path  = "admin.key"             # ACME_PROXY_ADMIN__TLS__KEY_PATH
 # Budget for one TLS handshake, as [server.tls].
 handshake_timeout = "10s"           # ACME_PROXY_ADMIN__TLS__HANDSHAKE_TIMEOUT
+
+[admin.tls.acme]
+# The panel's certificate from an endpoint, as [server.tls.acme]. Empty
+# identifiers means the host of admin.base_url.
+endpoint = ""                       # ACME_PROXY_ADMIN__TLS__ACME__ENDPOINT
+identifiers = []                    # ACME_PROXY_ADMIN__TLS__ACME__IDENTIFIERS
+profile = ""                        # ACME_PROXY_ADMIN__TLS__ACME__PROFILE
+check_interval = "1h"               # ACME_PROXY_ADMIN__TLS__ACME__CHECK_INTERVAL
 
 [admin.auth]
 # Who may sign in to the panel, and who vouches for them. Operators signing in
