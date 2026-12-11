@@ -41,7 +41,7 @@ order and putting it in the CSR. See
 | An EAB HMAC secret | The ability to register accounts at that endpoint, subject to every other gate. Revocable without a restart. | Retrievable bytes — HMAC verification needs the same secret back each time. See [Database Schema](../dev/database.md#secrets-are-stored-three-different-ways-on-purpose). |
 | The upstream ACME account key (`signer.relay.account_key_path`) | Control of *your* account at the upstream CA, including revoking what it issued. | On disk at `0600`, beside a `.kid` sidecar naming the account. |
 | An RFC 2136 TSIG key | The ability to write records in the zone it is scoped to. This is the credential the relay exists to **not** distribute. | Configuration, `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET`, or a file named by `tsig_key_secret_file`. |
-| A DNS provider's API credential (`signer.relay.dns01.<provider>`: a Cloudflare, DigitalOcean, Linode or DNSimple token, an AWS access key, a Google service-account key, OVH application and consumer keys) | The same power as a TSIG key over its zone — write any record the credential is scoped to — reached over an API rather than `nsupdate`. | Configuration, the environment, or a `*_file` beside each secret key. Scope each to its one zone — the [DNS Providers](../signers/dns_providers.md) page has the narrowest grant for each. |
+| A DNS provider's API credential (`signer.relay.dns01.<provider>`: a Cloudflare, DigitalOcean, Linode or DNSimple token, an AWS access key, a Google service-account key, OVH application and consumer keys) | The same power as a TSIG key over its zone — write any record the credential is scoped to — reached over an API rather than `nsupdate`. | Configuration, the environment, or a `*_file` beside each secret key; Google's is a key file only. Scope each to its one zone — the [DNS Providers](../signers/dns_providers.md) page has the narrowest grant for each. |
 | A web admin password | Nothing on its own once a second factor is enrolled. Otherwise: an operator session. | One-way KDF, unreadable. |
 | A web admin session cookie | An operator session until it expires — but **not** the ability to change the second factor, which takes the password again. | Only `hex(SHA-256(token))` is stored. |
 | A NetBox API token | Read access to your IPAM. | Configuration; belongs in the environment variable. |
@@ -132,14 +132,16 @@ after them because no client can steer it:
   shared timeout, an off switch, and **the fetched body is never echoed into the
   client-visible error**. See
   [HTTP-01](../challenges/http_01.md#redirects-are-an-ssrf-surface).
-- **The `custom` hooks** (signer, filter, notify) execute an operator-supplied
+- **The `custom` hooks** (signer, filter, notify) and the relay's **DNS
+  `script` provider** execute an operator-supplied
   script with request-derived data in its environment and on stdin. They run
   with `env_clear()`, a minimal `PATH`, a timeout and `kill_on_drop` — but the
   script is yours, and quoting its inputs is your job.
 - **The relay backend** talks to an upstream ACME server and, with `dns01`,
   writes DNS records. Unlike `http-01` validation, it **validates** the
   upstream's TLS certificate against `webpki-roots`: there, the certificate is
-  the only thing identifying the CA being handed your CSRs.
+  the only thing identifying the CA being handed your CSRs. The DNS providers'
+  APIs are verified against the same roots.
 - **The web admin's identity providers.** An OpenID Connect issuer and an LDAP
   URL are operator configuration; a person signing in chooses only which one.
   Every connection is TLS verified against the public roots plus `ca_cert_path`

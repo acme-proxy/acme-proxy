@@ -246,9 +246,11 @@ impl GoogleUpdater {
                 .filter_map(|member| member.as_str())
                 .collect::<Vec<_>>()
                 .join(": ");
-            if reason.is_empty() {
-                reason = answer.excerpt();
-            }
+            reason = if reason.is_empty() {
+                answer.excerpt()
+            } else {
+                api::quoted(&reason)
+            };
             return Err(format!(
                 "{url} refused the service account {} ({}): {reason}",
                 self.account.client_email, answer.status
@@ -419,6 +421,12 @@ impl DnsUpdater for GoogleUpdater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
+        // A change never awaited (a later publish failed, or the attempt was
+        // cut off) is forgotten with its record, not kept for the process's life.
+        self.changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(fqdn.clone(), value.to_string()));
         self.read_modify_write(&fqdn, |current| plan_remove(current, value))
             .await?;
         Ok(())
@@ -512,8 +520,8 @@ fn refusal_detail(answer: &Response) -> String {
         document["error"]["status"].as_str(),
         document["error"]["message"].as_str(),
     ) {
-        (Some(status), Some(message)) => format!("{status}: {message}"),
-        (None, Some(message)) => message.to_string(),
+        (Some(status), Some(message)) => api::quoted(&format!("{status}: {message}")),
+        (None, Some(message)) => api::quoted(message),
         _ => answer.excerpt(),
     }
 }
@@ -756,6 +764,38 @@ mod tests {
         assert!(!format!("{updater:?}").contains(ACCESS_TOKEN));
     }
 
+    /// Callers needing a token at once share one exchange: the cache's lock
+    /// is held across it. A second exchange finds no route and fails a call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_callers_share_one_exchange() {
+        let dir = TempDir::new("google-token-race");
+        let zone = "/dns/v1/projects/my-project/managedZones/example-com";
+        let rrsets_route = format!("GET {zone}/rrsets");
+        let changes_route = format!("POST {zone}/changes");
+        let stub = Stub::start_routed(vec![
+            ("POST /token".to_string(), token()),
+            (rrsets_route.clone(), no_rrsets()),
+            (rrsets_route, no_rrsets()),
+            (changes_route.clone(), change("1", "done")),
+            (changes_route, change("2", "done")),
+        ])
+        .await;
+        let updater = updater(&stub, &dir).await;
+        let (first, second) = tokio::join!(
+            updater.upsert_txt(NAME, "one"),
+            updater.upsert_txt("_acme-challenge.www.example.com.", "two"),
+        );
+        first.unwrap();
+        second.unwrap();
+        stub.assert_spent();
+        let exchanges = stub
+            .targets()
+            .iter()
+            .filter(|t| *t == "POST /token")
+            .count();
+        assert_eq!(exchanges, 1);
+    }
+
     #[tokio::test]
     async fn an_expired_token_is_replaced() {
         let dir = TempDir::new("google-token-expiry");
@@ -904,6 +944,45 @@ mod tests {
         assert_eq!(stub.requests().len(), 3);
     }
 
+    /// A refusal carrying a message but no `status` is quoted as it stands.
+    #[tokio::test]
+    async fn a_refusal_without_a_status_quotes_its_message() {
+        let dir = TempDir::new("google-no-status");
+        let stub = Stub::start(vec![
+            token(),
+            no_rrsets(),
+            canned(
+                400,
+                json!({"error": {"code": 400, "message": "Invalid value for rrdatas"}}),
+            ),
+        ])
+        .await;
+        let error = updater(&stub, &dir)
+            .await
+            .upsert_txt(NAME, "digest")
+            .await
+            .unwrap_err();
+        assert!(error.contains("400"), "{error}");
+        assert!(error.contains(": Invalid value for rrdatas"), "{error}");
+        stub.assert_spent();
+    }
+
+    /// The key file's `token_uri` is never contacted, even when it points
+    /// somewhere reachable: a key file cannot send the signed assertion away.
+    #[tokio::test]
+    async fn the_key_files_token_uri_is_never_used() {
+        let dir = TempDir::new("google-token-uri");
+        let decoy = Stub::start(vec![token()]).await;
+        let stub = Stub::start(vec![token(), no_rrsets(), change("1", "done")]).await;
+        let mut document = key_file();
+        document["token_uri"] = json!(decoy.base("/token"));
+        let updater =
+            GoogleUpdater::at_base(&config(&dir, document), settle(), &stub.base("")).unwrap();
+        updater.upsert_txt(NAME, "digest").await.unwrap();
+        stub.assert_spent();
+        assert!(decoy.requests().is_empty(), "{:?}", decoy.targets());
+    }
+
     #[tokio::test]
     async fn a_retraction_keeps_the_others_and_absence_writes_nothing() {
         let dir = TempDir::new("google-remove");
@@ -952,6 +1031,27 @@ mod tests {
         assert_eq!(stub.requests().len(), 5, "an applied change is forgotten");
     }
 
+    /// A change retracted before it was awaited is forgotten with its record:
+    /// the map holds nothing for the life of the process.
+    #[tokio::test]
+    async fn a_retracted_change_is_forgotten() {
+        let dir = TempDir::new("google-forget");
+        let stub = Stub::start(vec![
+            token(),
+            no_rrsets(),
+            change("7", "pending"),
+            rrsets(300, &["\"digest\""]),
+            change("8", "pending"),
+        ])
+        .await;
+        let updater = updater(&stub, &dir).await;
+        updater.upsert_txt(NAME, "digest").await.unwrap();
+        updater.delete_txt(NAME, "digest").await.unwrap();
+        assert!(updater.changes.lock().unwrap().is_empty());
+        updater.await_applied(NAME, "digest").await.unwrap();
+        assert_eq!(stub.requests().len(), 5, "nothing left to await");
+    }
+
     #[tokio::test]
     async fn a_change_that_does_not_apply_is_named() {
         let dir = TempDir::new("google-await-fail");
@@ -967,15 +1067,20 @@ mod tests {
             assert!(error.contains(expected), "{error}");
         }
 
-        let mut script = vec![token(), no_rrsets(), change("1", "pending")];
-        script.extend((0..50).map(|_| change("1", "pending")));
-        let stub = Stub::start(script).await;
+        // A zero budget: polled exactly once, then given up — no clock to race.
+        let stub = Stub::start(vec![
+            token(),
+            no_rrsets(),
+            change("1", "pending"),
+            change("1", "pending"),
+        ])
+        .await;
         let mut updater = updater(&stub, &dir).await;
-        updater.settle.timeout = Duration::from_millis(20);
-        updater.settle.interval = Duration::from_millis(5);
+        updater.settle.timeout = Duration::ZERO;
         updater.upsert_txt(NAME, "digest").await.unwrap();
         let error = updater.await_applied(NAME, "digest").await.unwrap_err();
         assert!(error.contains("still pending"), "{error}");
+        stub.assert_spent();
     }
 
     #[tokio::test]
@@ -1042,11 +1147,6 @@ mod tests {
         let dir = TempDir::new("google-outside");
         let stub = Stub::start(vec![]).await;
         let updater = updater(&stub, &dir).await;
-        for name in ["_acme-challenge.example.net.", "not a name"] {
-            assert!(updater.upsert_txt(name, "v").await.is_err());
-            assert!(updater.delete_txt(name, "v").await.is_err());
-            assert!(updater.await_applied(name, "v").await.is_err());
-        }
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater, &stub, true).await;
     }
 }

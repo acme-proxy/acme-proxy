@@ -719,7 +719,8 @@ timeout = "30s"                     # ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__T
 
 # Every secret below has a *_file sibling that wins when set: a path to a file
 # holding it, trimmed of its trailing newline. A file is read when the signer
-# is built, so changing only the file needs a restart.
+# is built, so changing only the file needs a restart (or a SIGHUP that also
+# changes a key of the endpoint's [signer], which rebuilds it).
 
 [signer.relay.dns01.cloudflare]
 # SENSITIVE — an API token with Zone / DNS / Edit on this zone, never the

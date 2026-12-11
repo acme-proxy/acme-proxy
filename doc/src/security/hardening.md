@@ -117,9 +117,12 @@ Skip this section entirely if `admin.enabled` is `false`, which is the default.
 
 ## Secrets
 
-- [ ] **Tokens and TSIG keys come from the environment, not the file** where the
-      option exists — `ipam.netbox.token`,
-      `signer.relay.dns01.rfc2136.tsig_key_secret`.
+- [ ] **Tokens, TSIG keys and DNS API credentials stay out of `config.toml`**:
+      in the environment variable, or in the `*_file` beside the key where one
+      exists, readable by the server's user alone (`0600`) — `ipam.netbox.token`,
+      and every secret of `[signer.relay.dns01.<provider>]` (the TSIG key, the
+      API tokens, Route 53's secret access key, OVH's application secret and
+      consumer key, the Google service-account key file).
 - [ ] **`[signer.relay.eab]` is emptied after the first registration.** It
   is
       a bootstrap credential that authorizes exactly one `newAccount`; the server

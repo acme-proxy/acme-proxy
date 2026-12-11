@@ -224,6 +224,27 @@ mod tests {
         assert!(error.contains("zone example.com is read-only"), "{error}");
     }
 
+    /// A script failing without a word is reported by its exit status, so the
+    /// error still says which run and how it ended.
+    #[tokio::test]
+    async fn a_silent_failure_names_the_exit_status() {
+        let dir = TempDir::new("dns01-script-silent");
+        let path = script(&dir, "exit 4");
+        let error = ScriptUpdater::from_config(&config(&path), POLL)
+            .unwrap()
+            .delete_txt("_acme-challenge.example.com.", "v")
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("delete _acme-challenge.example.com."),
+            "{error}"
+        );
+        assert!(
+            error.contains("exited with status") && error.contains('4'),
+            "{error}"
+        );
+    }
+
     #[tokio::test]
     async fn a_script_past_its_deadline_is_stopped() {
         let dir = TempDir::new("dns01-script-slow");

@@ -1878,6 +1878,46 @@ mod tests {
         assert_eq!(config.filter.forwarded_header, "x-forwarded-for");
     }
 
+    /// The relay's DNS providers load from the environment as the book spells
+    /// them: the script's `args` a comma-separated list, a `*_file` beside a
+    /// secret, a duration with its unit.
+    #[test]
+    fn the_dns01_providers_parse_from_the_environment() {
+        let _guard = EnvGuard::new(&[
+            ("ACME_PROXY_SIGNER__RELAY__DNS01__PROVIDER", "script"),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__SCRIPT_PATH",
+                "/usr/local/bin/dns01",
+            ),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__ARGS",
+                "--zone,example.com",
+            ),
+            ("ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT", "45s"),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN_FILE",
+                "/run/secrets/cloudflare",
+            ),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__SECRET_ACCESS_KEY_FILE",
+                "/run/secrets/aws",
+            ),
+        ]);
+
+        let config = Config::load().expect("[signer.relay.dns01] must load from the environment");
+        let dns01 = &config.signer.relay.dns01;
+
+        assert_eq!(dns01.provider, "script");
+        assert_eq!(dns01.script.script_path, "/usr/local/bin/dns01");
+        assert_eq!(dns01.script.args, ["--zone", "example.com"]);
+        assert_eq!(
+            dns01.script.timeout.as_std(),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(dns01.cloudflare.api_token_file, "/run/secrets/cloudflare");
+        assert_eq!(dns01.route53.secret_access_key_file, "/run/secrets/aws");
+    }
+
     /// `[admin.notify]` is a whole `NotifyConfig` hung off `[admin]`, and the
     /// book and `config.toml.example` both document its keys under
     /// `ACME_PROXY_ADMIN__NOTIFY__…`. Its lists, and those of its named

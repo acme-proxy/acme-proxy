@@ -80,17 +80,9 @@ impl LinodeUpdater {
         url: &url::Url,
         body: Option<Value>,
     ) -> Result<Value, String> {
-        let authorization = format!("Bearer {}", self.token.expose());
-        let answer = self
-            .client
-            .send(
-                method,
-                url,
-                &[("authorization", &authorization)],
-                body.map(|document| ("application/json", document.to_string().into_bytes())),
-            )
-            .await?;
-        api::checked(url, &answer, REFUSAL)
+        self.client
+            .bearer_json(&self.token, method, url, body, REFUSAL)
+            .await
     }
 }
 
@@ -185,6 +177,18 @@ mod tests {
         canned(200, json!({"data": records, "page": page, "pages": pages}))
     }
 
+    /// Every secret can come from its `*_file` alone, trimmed of its newline,
+    /// and lands in the field it names.
+    #[test]
+    fn the_secrets_can_come_from_files() {
+        let dir = acme_proxy_core::testutil::TempDir::new("linode-files");
+        let mut cfg = config();
+        cfg.api_token.clear();
+        cfg.api_token_file = super::super::stub::secret_file(&dir, "token", "from-file");
+        let updater = LinodeUpdater::from_config(&cfg, super::super::stub::outbound()).unwrap();
+        assert_eq!(updater.token.expose(), "from-file");
+    }
+
     #[test]
     fn an_unusable_config_is_a_startup_error() {
         for (break_it, expected) in [
@@ -271,6 +275,29 @@ mod tests {
         assert_eq!(targets.len(), 5);
     }
 
+    /// A record gone between the listing and its `DELETE` (`404`) is already
+    /// what was asked; any other refusal of the `DELETE` is an error.
+    #[tokio::test]
+    async fn a_delete_finding_nothing_passes_and_a_refused_one_fails() {
+        let stub = Stub::start(vec![
+            page(
+                json!([
+                    {"id": 1, "type": "TXT", "name": "_acme-challenge", "target": "digest"},
+                    {"id": 2, "type": "TXT", "name": "_acme-challenge", "target": "digest"},
+                ]),
+                1,
+                1,
+            ),
+            canned(404, json!({"errors": [{"reason": "Not found"}]})),
+            canned(403, json!({"errors": [{"reason": "read-only token"}]})),
+        ])
+        .await;
+        let error = updater(&stub).delete_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        assert!(error.contains("read-only token"), "{error}");
+        assert!(!error.contains("Not found"), "{error}");
+    }
+
     #[tokio::test]
     async fn an_unusable_listing_is_refused() {
         let endless = (1..=u64::from(MAX_PAGES))
@@ -297,9 +324,6 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_zone_costs_no_request() {
         let stub = Stub::start(vec![]).await;
-        let updater = updater(&stub);
-        assert!(updater.upsert_txt("x.example.net.", "v").await.is_err());
-        assert!(updater.delete_txt("x.example.net.", "v").await.is_err());
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater(&stub), &stub, false).await;
     }
 }

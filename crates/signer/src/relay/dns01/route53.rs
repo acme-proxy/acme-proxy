@@ -48,7 +48,7 @@ use tracing::debug;
 use url::Url;
 
 use acme_proxy_core::config::Route53Config;
-use acme_proxy_net::http_client::Outbound;
+use acme_proxy_net::http_client::{Destination, Outbound};
 
 use super::api::{self, ApiClient, RECORD_TTL, Response, Secret};
 use super::{
@@ -163,10 +163,9 @@ impl Route53Updater {
         url.set_query((!canonical_query.is_empty()).then_some(canonical_query.as_str()));
 
         let payload = body.unwrap_or_default();
-        let host = match url.port() {
-            Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
-            None => url.host_str().unwrap_or_default().to_string(),
-        };
+        // Signed exactly as `ApiClient` sends it in `Host`: a signature over
+        // any other spelling of the authority is refused by AWS.
+        let host = Destination::from_url(&url)?.authority();
         let amz_date = amz_date(time::OffsetDateTime::now_utc());
         let authorization = sigv4(&Signing {
             method: method.as_str(),
@@ -249,11 +248,15 @@ impl Route53Updater {
             });
         }
         let xml = String::from_utf8_lossy(&answer.body);
+        // The id goes into the path `await_applied` polls: AWS's are
+        // alphanumeric, and anything else is refused rather than escaped.
         element(&xml, "Id")
-            .map(|id| id.trim_start_matches("/change/").to_string())
+            .map(|id| id.trim_start_matches("/change/"))
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(str::to_string)
             .ok_or_else(|| Refusal {
                 retry: false,
-                message: format!("{url} accepted the change but named no change id"),
+                message: format!("{url} accepted the change but named no usable change id"),
             })
     }
 
@@ -324,6 +327,12 @@ impl DnsUpdater for Route53Updater {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()
             .to_ascii_lowercase();
+        // A change never awaited (a later publish failed, or the attempt was
+        // cut off) is forgotten with its record, not kept for the process's life.
+        self.changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(fqdn.clone(), value.to_string()));
         self.read_modify_write(&fqdn, |current| plan_remove(current, value))
             .await?;
         Ok(())
@@ -425,8 +434,8 @@ fn refusal(answer: &Response) -> Refusal {
         .map(unescape)
         .collect();
     let message = match (code, messages.is_empty()) {
-        (Some(code), false) => format!("{code}: {}", messages.join("; ")),
-        (Some(code), true) => code.to_string(),
+        (Some(code), false) => api::quoted(&format!("{code}: {}", messages.join("; "))),
+        (Some(code), true) => api::quoted(code),
         (None, _) => answer.excerpt(),
     };
     Refusal {
@@ -670,6 +679,19 @@ mod tests {
 
     /// AWS's published SigV4 test suite (`aws-sig-v4-test-suite`), whose
     /// fixed credentials, date, region and service these are.
+    /// Every secret can come from its `*_file` alone, trimmed of its newline,
+    /// and lands in the field it names.
+    #[test]
+    fn the_secrets_can_come_from_files() {
+        let dir = acme_proxy_core::testutil::TempDir::new("route53-files");
+        let mut cfg = config();
+        cfg.secret_access_key.clear();
+        cfg.secret_access_key_file = super::super::stub::secret_file(&dir, "secret", "from-file");
+        let updater =
+            Route53Updater::from_config(&cfg, super::super::stub::outbound(), settle()).unwrap();
+        assert_eq!(updater.secret_access_key.expose(), "from-file");
+    }
+
     #[test]
     fn the_signature_matches_aws_test_vectors() {
         let sign = |method, query: &[(&str, &str)]| {
@@ -787,6 +809,25 @@ mod tests {
         }
     }
 
+    /// A change retracted before it was awaited is forgotten with its record:
+    /// the map holds nothing for the life of the process.
+    #[tokio::test]
+    async fn a_retracted_change_is_forgotten() {
+        let stub = Stub::start(vec![
+            empty_listing(),
+            accepted("C1"),
+            listing("_acme-challenge.example.com.", 60, &["\"digest\""]),
+            accepted("C2"),
+        ])
+        .await;
+        let updater = updater(&stub);
+        updater.upsert_txt(NAME, "digest").await.unwrap();
+        updater.delete_txt(NAME, "digest").await.unwrap();
+        assert!(updater.changes.lock().unwrap().is_empty());
+        updater.await_applied(NAME, "digest").await.unwrap();
+        assert_eq!(stub.requests().len(), 4, "nothing left to await");
+    }
+
     /// Another value at the name: the batch swaps the exact set that was read
     /// for one holding both, so a value added in between fails the batch
     /// rather than being overwritten.
@@ -859,6 +900,35 @@ mod tests {
             "{}",
             seen[3].body
         );
+    }
+
+    /// Throttling is a refusal a later try can fix: the set is read again and
+    /// the change resubmitted.
+    #[tokio::test]
+    async fn a_throttled_change_is_read_again_and_retried() {
+        let stub = Stub::start(vec![
+            empty_listing(),
+            xml(
+                400,
+                "<ErrorResponse><Error><Type>Sender</Type><Code>Throttling</Code>\
+                 <Message>Rate exceeded</Message></Error></ErrorResponse>",
+            ),
+            empty_listing(),
+            accepted("C2"),
+        ])
+        .await;
+        updater(&stub).upsert_txt(NAME, "digest").await.unwrap();
+        stub.assert_spent();
+    }
+
+    /// A submit whose answer never arrives whole is an error, not retried: the
+    /// change may have been applied, and the relay retracts by value anyway.
+    #[tokio::test]
+    async fn a_submit_lost_in_transport_is_an_error() {
+        let stub = Stub::start(vec![empty_listing(), super::super::stub::broken()]).await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("POST"), "{error}");
+        stub.assert_spent();
     }
 
     #[tokio::test]
@@ -977,26 +1047,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_zone_costs_no_request() {
         let stub = Stub::start(vec![]).await;
-        let updater = updater(&stub);
-        assert!(
-            updater
-                .upsert_txt("_acme-challenge.example.net.", "v")
-                .await
-                .is_err()
-        );
-        assert!(
-            updater
-                .delete_txt("_acme-challenge.example.net.", "v")
-                .await
-                .is_err()
-        );
-        assert!(
-            updater
-                .await_applied("_acme-challenge.example.net.", "v")
-                .await
-                .is_err()
-        );
-        assert!(stub.requests().is_empty());
+        super::super::stub::assert_refused_outside_the_zone(&updater(&stub), &stub, true).await;
     }
 
     /// The change that published a value is polled until `INSYNC`.
@@ -1022,15 +1073,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_that_never_applies_runs_out_of_time() {
-        let mut script = vec![empty_listing(), accepted("C1")];
-        script.extend((0..50).map(|_| change_status("PENDING")));
-        let stub = Stub::start(script).await;
+        // A zero budget: polled exactly once, then given up — no clock to race.
+        let stub = Stub::start(vec![
+            empty_listing(),
+            accepted("C1"),
+            change_status("PENDING"),
+        ])
+        .await;
         let mut updater = updater(&stub);
-        updater.settle.timeout = Duration::from_millis(20);
-        updater.settle.interval = Duration::from_millis(5);
+        updater.settle.timeout = Duration::ZERO;
         updater.upsert_txt(NAME, "digest").await.unwrap();
         let error = updater.await_applied(NAME, "digest").await.unwrap_err();
         assert!(error.contains("still PENDING"), "{error}");
+        stub.assert_spent();
     }
 
     #[tokio::test]
@@ -1057,7 +1112,12 @@ mod tests {
     async fn an_accepted_change_without_an_id_or_ttl_is_named() {
         let stub = Stub::start(vec![empty_listing(), xml(200, "<ChangeInfo/>")]).await;
         let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
-        assert!(error.contains("named no change id"), "{error}");
+        assert!(error.contains("named no usable change id"), "{error}");
+
+        // An id that would climb out of `/change/` is refused, not followed.
+        let stub = Stub::start(vec![empty_listing(), accepted("../hostedzone/Z1")]).await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("named no usable change id"), "{error}");
 
         let stub = Stub::start(vec![xml(
             200,

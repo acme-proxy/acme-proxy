@@ -490,8 +490,14 @@ impl Lab {
                 printf '$TTL 60\n@ IN SOA ns.lab. admin.lab. ( 1 3600 1800 604800 60 )\n@ IN NS ns.lab.\n' > /var/bind/lab/{0}.zone
                 chown bind:bind /var/bind/lab/named.conf /var/bind/lab/{0}.zone
                 kill -HUP 1
-                sleep 1
             fi
+            # Served once the reload has loaded it: poll rather than guess.
+            for _ in $(seq 1 50); do
+                dig +short SOA {0} @127.0.0.1 | grep -q . && exit 0
+                sleep 0.1
+            done
+            echo 'zone {0} never loaded' >&2
+            exit 1
         "#,
             zone
         );
