@@ -180,6 +180,15 @@ fn render_environment_section(out: &mut dyn Write) -> std::io::Result<()> {
          omitted. Defaults to \\fBconfig\\fR in the working directory."
     )?;
     writeln!(out, ".TP")?;
+    writeln!(out, "\\fBACME_PROXY_CONFIG_DIR\\fR")?;
+    writeln!(
+        out,
+        "Directory of drop-in \\fB*.toml\\fR files, read after the \
+         configuration file in file-name order. Defaults to \\fBconfig.d\\fR \
+         in the working directory, which may be absent; a directory named here \
+         must exist."
+    )?;
+    writeln!(out, ".TP")?;
     writeln!(out, "\\fBACME_PROXY_*\\fR")?;
     writeln!(
         out,
@@ -217,6 +226,14 @@ fn render_files_section(out: &mut dyn Write) -> std::io::Result<()> {
          \\fB\\-\\-config\\fR flag: every subcommand reads the same one the \
          server does, which is what makes the admin commands act on the same \
          database."
+    )?;
+    writeln!(out, ".TP")?;
+    writeln!(out, "\\fBconfig.d/\\fR")?;
+    writeln!(
+        out,
+        "Drop-in \\fB*.toml\\fR files merged over \\fBconfig.toml\\fR, a later \
+         file winning a key two of them set; read from the working directory \
+         unless \\fBACME_PROXY_CONFIG_DIR\\fR says otherwise."
     )
 }
 
@@ -321,10 +338,12 @@ mod tests {
         for section in [
             ".SH ENVIRONMENT",
             "ACME_PROXY_CONFIG",
+            "ACME_PROXY_CONFIG_DIR",
             "NO_COLOR",
             "RUST_LOG",
             ".SH FILES",
             "config.toml",
+            "config.d/",
             ".SH SEE ALSO",
             BOOK_URL,
             CLI_CHAPTER_URL,

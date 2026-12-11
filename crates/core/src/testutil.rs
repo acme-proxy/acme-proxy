@@ -175,8 +175,9 @@ pub fn write_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
 /// `http_proxy` family and needs exactly the same serialisation — a second copy
 /// would take a *different* lock and serialise nothing.
 ///
-/// `ACME_PROXY_CONFIG` is always pinned at a path that does not exist, so a
-/// `config.toml` in the working directory cannot leak into a test.
+/// `ACME_PROXY_CONFIG` is always pinned at a path that does not exist, and
+/// `ACME_PROXY_CONFIG_DIR` at an empty directory, so neither a `config.toml`
+/// nor a `config.d/` in the working directory can leak into a test.
 pub struct EnvGuard {
     keys: Vec<String>,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -187,9 +188,16 @@ impl EnvGuard {
         let _lock = crate::config::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut keys = vec!["ACME_PROXY_CONFIG".to_string()];
+        let mut keys = vec![
+            "ACME_PROXY_CONFIG".to_string(),
+            "ACME_PROXY_CONFIG_DIR".to_string(),
+        ];
+        // Shared by every guard and never written to, so it stays empty.
+        let empty_dir = std::env::temp_dir().join("acme-proxy-empty-config-dir");
+        std::fs::create_dir_all(&empty_dir).expect("temp directory must be creatable");
         unsafe {
             std::env::set_var("ACME_PROXY_CONFIG", "/nonexistent/acme-proxy-config");
+            std::env::set_var("ACME_PROXY_CONFIG_DIR", &empty_dir);
             for (key, value) in vars {
                 std::env::set_var(key, value);
                 keys.push((*key).to_string());

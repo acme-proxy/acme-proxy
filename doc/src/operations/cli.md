@@ -17,9 +17,10 @@ acme-proxy account list
 ```
 
 Every command reads the same configuration as the server — `config.toml` in the
-working directory, or `ACME_PROXY_CONFIG`, plus `ACME_PROXY_*` environment
-overrides — so it must be run where the configuration points at the same
-database. There is no `--config` flag.
+working directory, or `ACME_PROXY_CONFIG`, the drop-in files of `config.d/`, or
+`ACME_PROXY_CONFIG_DIR`, plus `ACME_PROXY_*` environment overrides — so it must
+be run where the configuration points at the same database. There is no
+`--config` flag.
 
 Commands operate directly on the database, SQLite or PostgreSQL. Running them
 against a live server is safe (SQLite runs in WAL mode; PostgreSQL is built for

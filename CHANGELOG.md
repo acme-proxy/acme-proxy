@@ -55,6 +55,16 @@ migrated configuration before restarting.
   [changelog](https://github.com/mitsuhiko/minijinja/blob/main/CHANGELOG.md)
   for 3.0.0 to 3.1.0.
 
+### Added
+
+- **The configuration may be split across a drop-in directory.** Every `*.toml`
+  file directly inside `config.d/` in the working directory, or in the
+  directory `ACME_PROXY_CONFIG_DIR` names, is read after `config.toml` and
+  before the `ACME_PROXY_*` environment variables, in file-name order. Files
+  merge key by key, and a later one wins a key two of them set. A directory
+  named by `ACME_PROXY_CONFIG_DIR` must exist; the default one may be absent.
+  A reload reads the directory again. (#58)
+
 ## [0.7.0] — 2026-10-25
 
 ### Breaking

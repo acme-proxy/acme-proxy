@@ -119,8 +119,9 @@ certbot certonly --server http://localhost:3000/profile/default/directory \
 ```
 
 `serve` is the default subcommand. Configuration comes from `config.toml` in the
-working directory (or `ACME_PROXY_CONFIG`), overridden by `ACME_PROXY_*`
-environment variables; `config.toml.example` documents every key, and the
+working directory (or `ACME_PROXY_CONFIG`) and the `*.toml` files of `config.d/`
+(or `ACME_PROXY_CONFIG_DIR`), overridden by `ACME_PROXY_*` environment
+variables; `config.toml.example` documents every key, and the
 [Configuration Reference](https://acme-proxy.github.io/acme-proxy/configuration/reference.html)
 is the same list with the reasoning.
 
