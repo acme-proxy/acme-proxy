@@ -577,6 +577,19 @@ fn upstream_thumbprint(inner: &Inner) -> Result<String, RelayFailure> {
 /// dns-01 strategy to fail against a real CA, which is why the thumbprint is
 /// taken from `inner.account` and computed by the crate's existing
 /// `jwk_thumbprint` rather than rebuilt here.
+///
+/// ## Publish everything, wait once, then trigger
+///
+/// Every record is published, every change is awaited and the propagation
+/// wait runs **once**, before the first trigger — certbot's order. Answering
+/// one authorization at a time instead would wait once per name, and with an
+/// API provider (a Route 53 change takes up to a minute to apply, Linode
+/// propagates in minutes) an order for a handful of names would outrun
+/// `poll_timeout`, the job's lease, every time.
+///
+/// Records sharing a name (a wildcard and its base, every name under alias
+/// mode) coexist, since every provider publishes by value. Whatever happens,
+/// every record published is retracted before this returns.
 async fn answer_dns01(
     inner: &Inner,
     updater: &dyn dns01::DnsUpdater,
@@ -584,72 +597,144 @@ async fn answer_dns01(
 ) -> Result<(), RelayFailure> {
     let thumbprint = upstream_thumbprint(inner)?;
 
+    // Read and compute everything first: a malformed authorization is found
+    // before anything is written.
+    let mut pending = Vec::new();
     for authz_url in authorizations {
         let authz = read_authz(inner, authz_url).await?;
-
         // Already proved (a re-run after a restart, or a reused authorization).
         if authz.status != "pending" {
             continue;
         }
+        pending.push(dns01_record(inner, &thumbprint, authz_url, &authz)?);
+    }
 
-        let challenge = authz
-            .challenges
-            .iter()
-            .find(|challenge| challenge.typ == acme_proxy_net::challenge::DNS_01)
-            .ok_or_else(|| {
-                // Deliberately not falling back to http-01/tls-alpn-01: this
-                // server has no way to answer those on the client's behalf, and
-                // silently trying would fail later and more confusingly.
-                // Permanent: the CA's offer will not change on the next attempt.
-                RelayFailure::Permanent(format!(
-                    "upstream authorization for {} offers no dns-01 challenge",
-                    authz.identifier.value
-                ))
-            })?;
-
-        let token = require_token(challenge, &authz.identifier.value)?;
-
-        // Name and digest come from the inbound validator's own helpers, so the
-        // two directions cannot disagree about the convention.
-        let identifier = &authz.identifier.value;
-        let key_authorization = format!("{token}.{thumbprint}");
-        let value = acme_proxy_net::challenge::dns_01::expected_value(&key_authorization);
-
-        // Under alias mode the name is already absolute; otherwise RFC 2136
-        // wants it made so.
-        let (fqdn, shown) = match &inner.dns01_alias {
-            Some(alias) => (alias.clone(), format!("{alias} (alias for {identifier})")),
-            None => {
-                let name = acme_proxy_net::challenge::dns_01::record_name(identifier);
-                let fqdn = if name.ends_with('.') {
-                    name
-                } else {
-                    format!("{name}.")
-                };
-                (fqdn.clone(), fqdn)
-            }
-        };
-
+    let mut published: Vec<&Dns01Record> = Vec::new();
+    let mut outcome = Ok(());
+    for record in &pending {
         // Retryable: a nameserver that refused an update, or was unreachable,
         // is the commonest transient failure on this path.
-        updater.upsert_txt(&fqdn, &value).await.map_err(|error| {
-            RelayFailure::Retryable(format!("publishing {shown} failed: {error}"))
-        })?;
-
-        // Before the trigger, never after: once the upstream looks and finds
-        // nothing, the authorization is `invalid` for good (see
-        // `trigger_and_await`), which no retry of this job can undo.
-        inner.dns01_propagation.wait(&fqdn).await;
-        let triggered = trigger_and_await(inner, &challenge.url, authz_url).await;
-
-        // Cleanup is best-effort and happens whether or not validation passed:
-        // a challenge record has no reason to outlive the attempt.
-        if let Err(error) = updater.delete_txt(&fqdn, &value).await {
-            warn!(event = "signer_relay_dns_01_cleanup_failed", outcome = "failure", name = %fqdn, identifier = %identifier, error = %error);
+        if let Err(error) = updater.upsert_txt(&record.fqdn, &record.value).await {
+            outcome = Err(RelayFailure::Retryable(format!(
+                "publishing {} failed: {error}",
+                record.shown
+            )));
+            break;
         }
-        triggered?;
+        published.push(record);
+    }
+
+    if outcome.is_ok() {
+        outcome = settle_and_trigger(inner, updater, &published).await;
+    }
+
+    // Cleanup is best-effort and happens whether or not validation passed: a
+    // challenge record has no reason to outlive the attempt.
+    for record in &published {
+        if let Err(error) = updater.delete_txt(&record.fqdn, &record.value).await {
+            warn!(event = "signer_relay_dns_01_cleanup_failed", outcome = "failure", provider = updater.provider(), name = %record.fqdn, identifier = %record.identifier, error = %error);
+        }
+    }
+    outcome
+}
+
+/// Waits for every published record to be served, then triggers each
+/// challenge in turn, stopping at the first that fails: once one authorization
+/// is `invalid` the upstream order is, and triggering the rest would only
+/// spend the CA's failed-validation budget.
+async fn settle_and_trigger(
+    inner: &Inner,
+    updater: &dyn dns01::DnsUpdater,
+    published: &[&Dns01Record],
+) -> Result<(), RelayFailure> {
+    for record in published {
+        updater
+            .await_applied(&record.fqdn, &record.value)
+            .await
+            .map_err(|error| {
+                RelayFailure::Retryable(format!(
+                    "waiting for {} to be applied failed: {error}",
+                    record.shown
+                ))
+            })?;
+    }
+    // Before the trigger, never after: once the upstream looks and finds
+    // nothing, the authorization is `invalid` for good (see
+    // `trigger_and_await`), which no retry of this job can undo. Once, for
+    // every record: they were all published before it started.
+    if let Some(first) = published.first() {
+        inner
+            .dns01_propagation
+            .wait(updater.provider(), &first.fqdn)
+            .await;
+    }
+    for record in published {
+        trigger_and_await(inner, &record.challenge_url, &record.authz_url).await?;
     }
     Ok(())
+}
+
+/// One upstream `dns-01` authorization, worked out: where its record goes,
+/// what it holds, and the challenge that asks the upstream to look.
+struct Dns01Record {
+    authz_url: String,
+    challenge_url: String,
+    identifier: String,
+    /// Absolute, with its trailing dot.
+    fqdn: String,
+    /// The name as an operator should read it in an error: the alias, and what
+    /// it stands in for.
+    shown: String,
+    value: String,
+}
+
+fn dns01_record(
+    inner: &Inner,
+    thumbprint: &str,
+    authz_url: &str,
+    authz: &UpstreamAuthzView,
+) -> Result<Dns01Record, RelayFailure> {
+    let challenge = authz
+        .challenges
+        .iter()
+        .find(|challenge| challenge.typ == acme_proxy_net::challenge::DNS_01)
+        .ok_or_else(|| {
+            // Deliberately not falling back to http-01/tls-alpn-01: this
+            // server has no way to answer those on the client's behalf, and
+            // silently trying would fail later and more confusingly.
+            // Permanent: the CA's offer will not change on the next attempt.
+            RelayFailure::Permanent(format!(
+                "upstream authorization for {} offers no dns-01 challenge",
+                authz.identifier.value
+            ))
+        })?;
+    let token = require_token(challenge, &authz.identifier.value)?;
+
+    // Name and digest come from the inbound validator's own helpers, so the
+    // two directions cannot disagree about the convention.
+    let identifier = authz.identifier.value.clone();
+    let key_authorization = format!("{token}.{thumbprint}");
+    let value = acme_proxy_net::challenge::dns_01::expected_value(&key_authorization);
+
+    // Under alias mode the name is already absolute; otherwise it is made so.
+    let (fqdn, shown) = match &inner.dns01_alias {
+        Some(alias) => (alias.clone(), format!("{alias} (alias for {identifier})")),
+        None => {
+            let fqdn = format!(
+                "{}.",
+                acme_proxy_net::challenge::dns_01::record_name(&identifier)
+            );
+            (fqdn.clone(), fqdn)
+        }
+    };
+    Ok(Dns01Record {
+        authz_url: authz_url.to_string(),
+        challenge_url: challenge.url.clone(),
+        identifier,
+        fqdn,
+        shown,
+        value,
+    })
 }
 
 /// Satisfies every pending `http-01` authorization the upstream posed, by

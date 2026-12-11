@@ -124,6 +124,22 @@ migrated configuration before restarting.
 
 ### Added
 
+- **DNS providers for the relay's `dns01` strategy**, after certbot's DNS
+  plugins (#53). `signer.relay.dns01.provider` now takes, beside `rfc2136`:
+  `cloudflare`, `route53`, `google` (Cloud DNS), `digitalocean`, `linode`,
+  `dnsimple` and `ovh`, each speaking its API over the shared outbound client
+  (`dns.resolver`, `[proxy]`, public roots), and `script`, which runs your own
+  script for any other host. Each is configured under
+  `[signer.relay.dns01.<provider>]`, writes only inside its configured `zone`,
+  adds and removes one value at a time, and takes every secret from a `*_file`
+  sibling as well as inline. See the book's DNS Providers page. The Cloudflare
+  provider builds on the one Jasper V. (@axodouble) contributed in #53.
+  **The seven API providers have not yet run against their real services**:
+  each is written from, and re-checked against, its official API reference,
+  and tested against a local imitation of it, while `rfc2136` and `script` run
+  end to end in the lab against a real nameserver. Community tests are very
+  welcome — try one against a staging CA and tell us how it went, on success
+  as much as on failure; the book's page says what to send.
 - **A listener can get its own certificate from an endpoint** (#51).
   `[server.tls.acme]` and `[admin.tls.acme]` name one of this server's
   endpoints, and the process serving the listener obtains and renews
@@ -169,6 +185,10 @@ migrated configuration before restarting.
 
 ### Changed
 
+- **A multi-name relayed order waits for propagation once**, not once per
+  name: every `dns-01` record is published first, the delay runs once, then
+  each name is validated, and every record is removed afterwards. A failed publish retracts the records
+  already published.
 - **ARI's `Retry-After` follows the window it is sent with** (#54): half the
   suggested window, between one minute and six hours, instead of a fixed six
   hours. A 90-day certificate still gets six hours; a 24-hour one gets about an

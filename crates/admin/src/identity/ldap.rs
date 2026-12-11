@@ -26,10 +26,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use acme_proxy_core::config::LdapProviderConfig;
+use acme_proxy_core::config::{LdapProviderConfig, read_secret};
 use ldap3::{LdapConnAsync, LdapConnSettings, LdapError, Scope, SearchEntry, ldap_escape};
 
-use super::{ExternalIdentity, RoleMap, SignInError, read_secret};
+use super::{ExternalIdentity, RoleMap, SignInError};
 
 /// The LDAP result code for a refused simple bind (RFC 4511 appendix A).
 const INVALID_CREDENTIALS: u32 = 49;

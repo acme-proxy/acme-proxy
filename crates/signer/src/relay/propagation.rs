@@ -48,8 +48,9 @@ impl Propagation {
     /// job's lease and so the only bound on a whole attempt: a delay as long as
     /// that would have every attempt killed mid-sleep, the record never
     /// validated and the order retried until its deadline. The delay runs once
-    /// per authorization, which a startup check cannot see — the documentation
-    /// carries that half.
+    /// per order, after every record is published (`flow::answer_dns01`); what
+    /// the upstream then takes per name is what a startup check cannot see, and
+    /// the documentation carries that half.
     pub(super) fn from_config(
         cfg: &Dns01PropagationConfig,
         poll_timeout: Duration,
@@ -83,14 +84,16 @@ impl Propagation {
         }
     }
 
-    /// Waits as configured before the record at `name` is validated.
-    pub(super) async fn wait(&self, name: &str) {
+    /// Waits as configured before the record at `name`, published through
+    /// `provider`, is validated.
+    pub(super) async fn wait(&self, provider: &str, name: &str) {
         match self {
             Self::None => {}
             Self::Delay(delay) => {
                 debug!(
                     event = "signer_relay_dns_01_propagation_waited",
                     outcome = "progress",
+                    provider = provider,
                     name = %name,
                     delay_ms = acme_proxy_core::logfields::millis(*delay),
                 );
@@ -169,7 +172,9 @@ mod tests {
     #[tokio::test]
     async fn none_returns_at_once() {
         let started = Instant::now();
-        Propagation::None.wait("_acme-challenge.example.org.").await;
+        Propagation::None
+            .wait("rfc2136", "_acme-challenge.example.org.")
+            .await;
         assert!(started.elapsed() < Duration::from_millis(100));
     }
 
@@ -177,7 +182,7 @@ mod tests {
     async fn delay_waits_its_duration() {
         let started = Instant::now();
         Propagation::Delay(Duration::from_millis(150))
-            .wait("_acme-challenge.example.org.")
+            .wait("rfc2136", "_acme-challenge.example.org.")
             .await;
         assert!(started.elapsed() >= Duration::from_millis(150));
     }

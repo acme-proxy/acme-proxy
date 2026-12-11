@@ -362,3 +362,275 @@ async fn test_relay_signer_http_01() {
         "the upstream never logged a successful http-01 match"
     );
 }
+
+/// The lab's TSIG key in the form `nsupdate -k` reads, so the `script`
+/// provider's script finds its credential in a file of its own: its
+/// environment is cleared, and argv is visible to every process on the host.
+const DNS01_TSIG_KEY: &str = r#"key "tsig-key." {
+    algorithm hmac-sha256;
+    secret "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+};
+"#;
+
+/// A `script` DNS provider script, the shape `dns_providers.md` documents: it
+/// adds or removes exactly one value with `nsupdate` (which finds the zone by
+/// asking the server), and logs each call and its own environment under
+/// `/tmp` — the server runs it as `acme-proxy`, which owns nothing else.
+/// `$1` is the nameserver, from `signer.relay.dns01.script.args`.
+const DNS01_SCRIPT: &str = r#"#!/bin/sh
+set -eu
+env >> /tmp/dns01-env.txt
+echo "$ACME_PROXY_DNS01_ACTION $ACME_PROXY_DNS01_NAME $ACME_PROXY_DNS01_VALUE" >> /tmp/dns01-calls.log
+case "$ACME_PROXY_DNS01_ACTION" in
+    upsert) change="update add $ACME_PROXY_DNS01_NAME 60 TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+    delete) change="update delete $ACME_PROXY_DNS01_NAME TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+    *) echo "unknown action: $ACME_PROXY_DNS01_ACTION"; exit 2 ;;
+esac
+printf 'server %s\n%s\nsend\n' "$1" "$change" | nsupdate -k /data/dns01-tsig.key
+"#;
+
+/// A script that refuses, to see its own words reach the operator.
+const DNS01_FAILING_SCRIPT: &str = "#!/bin/sh\necho 'the lab refuses this zone'\nexit 1\n";
+
+/// A relaying lab whose `dns01` strategy publishes through `script`, with
+/// `extra` added to the downstream's environment.
+async fn script_lab(script: &str, extra: &[(&str, &str)]) -> Lab {
+    let mut env = vec![
+        ("ACME_PROXY_SIGNER__BACKEND", "relay"),
+        ("ACME_PROXY_SIGNER__RELAY__DIRECTORY_URL", "UPSTREAM_URL"),
+        (
+            "ACME_PROXY_SIGNER__RELAY__ACCOUNT_KEY_PATH",
+            "/tmp/upstream_account.key",
+        ),
+        ("ACME_PROXY_SIGNER__RELAY__CHALLENGE_STRATEGY", "dns01"),
+        ("ACME_PROXY_SIGNER__RELAY__DNS01__PROVIDER", "script"),
+        (
+            "ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__SCRIPT_PATH",
+            "/data/dns01.sh",
+        ),
+        (
+            "ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__ARGS",
+            "DNS_SERVER_HOST",
+        ),
+        ("ACME_PROXY_SIGNER__RELAY__POLL_INTERVAL", "500ms"),
+        ("ACME_PROXY_SIGNER__RELAY__POLL_TIMEOUT", "60s"),
+    ];
+    env.extend_from_slice(extra);
+    Lab::new_with_upstream_and_files(
+        env,
+        vec![
+            ("ACME_PROXY_CHALLENGE__ENABLED", "dns-01"),
+            ("ACME_PROXY_CHALLENGE__BYPASS", "false"),
+            ("ACME_PROXY_DNS__RESOLVER", "DNS_SERVER_HOST:53"),
+        ],
+        vec![
+            ("/data/dns01.sh", script.as_bytes().to_vec()),
+            ("/data/dns01-tsig.key", DNS01_TSIG_KEY.as_bytes().to_vec()),
+        ],
+    )
+    .await
+}
+
+/// Registers with certbot and orders `domains`; `(success, stdout, stderr)`.
+async fn certbot_order(lab: &Lab, domains: &[&str]) -> (bool, String, String) {
+    let domains: String = domains.iter().map(|d| format!(" --domains {d}")).collect();
+    let script = format!(
+        r#"
+        set -e
+        mkdir -p /tmp/webroot
+        certbot register \
+            --agree-tos --email test@example.com \
+            --server {0} \
+            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
+            --non-interactive
+        certbot certonly {1} \
+            --server {0} \
+            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
+            --non-interactive \
+            --webroot --webroot-path /tmp/webroot
+    "#,
+        lab.proxy_url, domains
+    );
+    lab.exec_in_with_output(&lab.certbot, &script).await
+}
+
+/// Panics with every log that could explain why certbot did not get its
+/// certificate.
+async fn require_issued(lab: &Lab, (success, out, err): (bool, String, String)) {
+    if !success {
+        println!("Certbot Stdout:\n{out}");
+        println!("Certbot Stderr:\n{err}");
+        println!("PROXY LOGS ON FAILURE:\n{}", lab.get_proxy_logs().await);
+        println!(
+            "UPSTREAM LOGS ON FAILURE:\n{}",
+            lab.get_proxy_upstream_logs().await
+        );
+        panic!("Certbot failed");
+    }
+}
+
+/// The script's call log, one `action name value` per line.
+async fn script_calls(lab: &Lab) -> Vec<Vec<String>> {
+    let (_, out, _) = lab
+        .exec_in_with_output(&lab.proxy, "cat /tmp/dns01-calls.log")
+        .await;
+    out.lines()
+        .map(|line| line.split(' ').map(str::to_string).collect())
+        .collect()
+}
+
+/// What the lab's nameserver serves at `name` now.
+async fn txt_at(lab: &Lab, name: &str) -> String {
+    let (_, out, _) = lab
+        .exec_in_with_output(&lab.dns, &format!("dig +short TXT {name} @127.0.0.1"))
+        .await;
+    out.trim().to_string()
+}
+
+/// The `script` DNS provider, end to end: the server runs an operator's
+/// script as its own non-root user, the script publishes through the lab's
+/// bind with `nsupdate`, the upstream CA resolves the record for real, and
+/// the record is gone afterwards.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_script() {
+    let lab = script_lab(DNS01_SCRIPT, &[]).await;
+    require_issued(&lab, certbot_order(&lab, &["signer-script.lab"]).await).await;
+
+    assert!(
+        lab.get_proxy_logs()
+            .await
+            .contains("upstream_relay_succeeded")
+    );
+    assert!(
+        lab.get_proxy_upstream_logs()
+            .await
+            .contains("challenge_dns_01_matched"),
+        "the upstream never resolved the record the script published"
+    );
+
+    let calls = script_calls(&lab).await;
+    assert_eq!(calls.len(), 2, "one publish, one retraction: {calls:?}");
+    assert_eq!(calls[0][0], "upsert");
+    assert_eq!(calls[1][0], "delete");
+    assert_eq!(calls[0][1], "_acme-challenge.signer-script.lab.");
+    assert_eq!(calls[0][1..], calls[1][1..], "the same record both times");
+    assert_eq!(txt_at(&lab, "_acme-challenge.signer-script.lab").await, "");
+}
+
+/// Two names in alias mode share one record name, so the script holds two
+/// values there at once — the add-one, remove-one contract against a real
+/// nameserver. Both are published before either is validated, and the
+/// propagation delay runs once for the order, not once per name.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_script_shares_one_name() {
+    let lab = script_lab(
+        DNS01_SCRIPT,
+        &[
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__CHALLENGE_ALIAS",
+                "script-alias.",
+            ),
+            (
+                "ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__MODE",
+                "delay",
+            ),
+            ("ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__DELAY", "2s"),
+        ],
+    )
+    .await;
+    lab.dns_add_zone("script-alias").await;
+    for name in ["a-script", "b-script"] {
+        lab.dns_add_cname(
+            &format!("_acme-challenge.{name}.lab."),
+            "_acme-challenge.script-alias.",
+        )
+        .await;
+    }
+
+    require_issued(
+        &lab,
+        certbot_order(&lab, &["a-script.lab", "b-script.lab"]).await,
+    )
+    .await;
+
+    let calls = script_calls(&lab).await;
+    let actions: Vec<&str> = calls.iter().map(|call| call[0].as_str()).collect();
+    assert_eq!(
+        actions,
+        ["upsert", "upsert", "delete", "delete"],
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| call[1] == "_acme-challenge.script-alias."),
+        "{calls:?}"
+    );
+    assert_ne!(calls[0][2], calls[1][2], "two values at one name");
+
+    let waits = lab
+        .get_proxy_logs()
+        .await
+        .matches("signer_relay_dns_01_propagation_waited")
+        .count();
+    assert_eq!(waits, 1, "one propagation wait per order");
+    assert_eq!(txt_at(&lab, "_acme-challenge.script-alias").await, "");
+}
+
+/// The script starts from an empty environment: a provider credential in the
+/// server's own environment never reaches it, the documented variables do.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_script_gets_a_cleared_environment() {
+    let lab = script_lab(
+        DNS01_SCRIPT,
+        &[(
+            "ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN",
+            "e2e-canary-token",
+        )],
+    )
+    .await;
+    require_issued(&lab, certbot_order(&lab, &["signer-env.lab"]).await).await;
+
+    let (_, env, _) = lab
+        .exec_in_with_output(&lab.proxy, "cat /tmp/dns01-env.txt")
+        .await;
+    assert!(env.contains("ACME_PROXY_DNS01_ACTION=upsert"), "{env}");
+    assert!(
+        !env.contains("e2e-canary-token"),
+        "the server's environment leaked into the script: {env}"
+    );
+}
+
+/// A script that refuses fails the order with its own words, and the
+/// upstream is never asked to look for a record that does not exist.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_script_failure() {
+    // One attempt: the refusal is final rather than retried with backoff.
+    let lab = script_lab(
+        DNS01_FAILING_SCRIPT,
+        &[("ACME_PROXY_JOBS__MAX_ATTEMPTS", "1")],
+    )
+    .await;
+    let (success, _, _) = certbot_order(&lab, &["signer-refused.lab"]).await;
+    assert!(
+        !success,
+        "certbot got a certificate the script never proved"
+    );
+
+    let proxy_logs = lab.get_proxy_logs().await;
+    let failure = proxy_logs
+        .lines()
+        .find(|line| line.contains("upstream_relay_failed"))
+        .unwrap_or_else(|| panic!("the relay never failed:\n{proxy_logs}"));
+    assert!(failure.contains("the lab refuses this zone"), "{failure}");
+    assert!(
+        !lab.get_proxy_upstream_logs()
+            .await
+            .contains("challenge_dns_01_matched"),
+        "the upstream validated a record that was never published"
+    );
+}

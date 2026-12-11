@@ -1,38 +1,16 @@
-//! Publishing the `_acme-challenge` TXT record the *upstream* CA asks for.
+//! RFC 2136 dynamic update, authenticated with a TSIG key: the default
+//! [`DnsUpdater`], and the one that binds this server to no vendor.
 //!
-//! ## Why this exists at all
+//! Works against any authoritative server that implements RFC 2136 — BIND,
+//! PowerDNS, Knot, CoreDNS with the `update` plugin. Built on `hickory-proto`,
+//! which is already in the dependency tree via `hickory-resolver`; notably
+//! *not* `hickory-client`, whose 0.26 line is still a pre-release. The message
+//! builders and the TSIG signer all live in `hickory-proto`, so the transport
+//! is a few lines of `tokio`.
 //!
-//! Everywhere else in this codebase DNS is read-only: the `dns-01` validator
-//! looks a TXT record up to check a client's claim. This module writes one,
-//! and it is the only part of the server that does.
-//!
-//! The reason is the asymmetry at the heart of the proxy. When the upstream is
-//! a real CA, it issues its own `dns-01` challenge, and the key authorization
-//! it expects is computed from **this proxy's** account thumbprint at that
-//! upstream — not the end client's. The two are different accounts on
-//! different servers, so the original client *cannot* answer it even in
-//! principle: only this server knows the right value. That is what makes the
-//! relay a second, independent proof of domain control rather than a
-//! pass-through, and why it needs the ability to write DNS.
-//!
-//! ## The record's content is not defined here
-//!
-//! [`acme_proxy_net::challenge::dns_01`] owns both the record name and the digest
-//! computation, and this module calls into it. Restating either would risk the
-//! publisher and the validator drifting into a record this server accepts but
-//! a real CA rejects.
-//!
-//! ## Alias mode
-//!
-//! With `challenge_alias` set, every record goes to `_acme-challenge.<alias>`
-//! and the operator CNAMEs each `_acme-challenge.<identifier>` there, so one
-//! update key over one alias zone serves names in any number of zones. The
-//! alias is configured, never discovered by following the CNAME: this server's
-//! resolver need not see what the CA sees (split horizon, an internal
-//! recursor), and publishing at the wrong name makes the upstream
-//! authorization `invalid` for good. Every authorization sharing one name is
-//! safe for the reason a wildcard and its base already are: [`DnsUpdater`]
-//! appends and retracts by value.
+//! One update packet appends or deletes one value (RFC 2136 §2.5.1, §2.5.4),
+//! which is the by-value contract [`DnsUpdater`] asks for, with no
+//! read-modify-write and so no race between two workers sharing a name.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -48,42 +26,9 @@ use tracing::debug;
 
 use acme_proxy_core::config::Rfc2136Config;
 
-/// Publishes and retracts the TXT records an upstream `dns-01` challenge needs.
-///
-/// A trait rather than a concrete type so the orchestration in [`super`] can be
-/// tested against a stub — the same seam `ChallengeValidator`'s `HttpFetcher`
-/// and `Resolver` draw — and so a future provider (a cloud DNS API) slots in
-/// without touching the relay.
-#[async_trait]
-pub trait DnsUpdater: Send + Sync {
-    /// Publishes a TXT record at `name` holding `value`.
-    ///
-    /// Additive: an order for `example.com` and `*.example.com` produces two
-    /// authorizations whose records live at the same name with different
-    /// values, and both must be present at once.
-    async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String>;
+use super::DnsUpdater;
 
-    /// Retracts a previously published record: only `value`, so any other value
-    /// at `name` — another authorization's, or another order's for the same
-    /// name — survives. Retracting a value that is not there is not an error.
-    ///
-    /// Best-effort: the relay logs a failure and carries on, because a leftover
-    /// challenge record is untidy rather than harmful.
-    async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String>;
-}
-
-/// RFC 2136 dynamic DNS update, authenticated with TSIG.
-///
-/// Built on `hickory-proto`, which is already in the dependency tree via
-/// `hickory-resolver` — the same "promote a transitive dependency to a direct
-/// edge rather than add a crate" move this project makes for `x509-parser` and
-/// `hyper`. Notably *not* `hickory-client`, whose 0.26 line is still a
-/// pre-release; the message builders and the TSIG signer needed here all live
-/// in `hickory-proto`, so the transport is a few lines of `tokio` instead.
-///
-/// Works against any authoritative server implementing RFC 2136 — BIND,
-/// PowerDNS, Knot, CoreDNS with the `update` plugin — rather than binding the
-/// server to one cloud vendor's API.
+/// RFC 2136 dynamic DNS update, authenticated with TSIG (see the module doc).
 pub struct Rfc2136Updater {
     server: SocketAddr,
     zone: Name,
@@ -135,8 +80,13 @@ impl Rfc2136Updater {
         // TSIG secrets are conventionally handed out as standard base64 (that
         // is what `dnssec-keygen` and every BIND config use), unlike the EAB
         // secret's base64url.
+        let encoded = acme_proxy_core::config::read_secret(
+            &cfg.tsig_key_secret,
+            &cfg.tsig_key_secret_file,
+            "signer.relay.dns01.rfc2136.tsig_key_secret_file",
+        )?;
         let secret = BASE64_STANDARD
-            .decode(cfg.tsig_key_secret.trim())
+            .decode(encoded.trim())
             .map_err(|error| anyhow::anyhow!("rfc2136.tsig_key_secret is not base64: {error}"))?;
         if secret.is_empty() {
             anyhow::bail!("signer.relay.dns01.rfc2136.tsig_key_secret is empty");
@@ -160,13 +110,12 @@ impl Rfc2136Updater {
     /// The one zone test, shared by every update and by the startup check on
     /// `challenge_alias`, so the two cannot disagree about what is inside.
     pub fn check_in_zone(&self, name: &str) -> Result<Name, String> {
-        let name =
-            Name::from_utf8(name).map_err(|error| format!("{name} is not a DNS name: {error}"))?;
-        // The server would answer NOTZONE anyway; refusing here says why.
-        if !self.zone.zone_of(&name) {
-            return Err(format!("{name} is outside the zone {}", self.zone));
-        }
-        Ok(name)
+        super::check_in_zone(&self.zone, name)
+    }
+
+    /// The zone every update is addressed to.
+    pub fn zone(&self) -> &Name {
+        &self.zone
     }
 
     /// One TXT record, as the update messages want it.
@@ -286,7 +235,8 @@ impl Rfc2136Updater {
         {
             debug!(
                 event = "signer_relay_dns_01_update_truncated",
-                outcome = "progress"
+                outcome = "progress",
+                provider = "rfc2136",
             );
             return self.exchange_tcp(request).await;
         }
@@ -328,6 +278,10 @@ impl Rfc2136Updater {
 
 #[async_trait]
 impl DnsUpdater for Rfc2136Updater {
+    fn provider(&self) -> &'static str {
+        "rfc2136"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let record = self.txt_record(name, value)?;
         let mut rrset = RecordSet::new(record.name.clone(), RecordType::TXT, 0);
@@ -352,35 +306,6 @@ impl DnsUpdater for Rfc2136Updater {
         let message = update_message::delete_by_rdata(rrset, self.zone.clone(), true);
         self.send(message).await
     }
-}
-
-/// Turns `signer.relay.dns01.challenge_alias` into the absolute record name
-/// every challenge is published at, or `None` when alias mode is off.
-///
-/// The value is a domain, not a record name: `_acme-challenge.` is prepended by
-/// the same [`acme_proxy_net::challenge::dns_01::record_name`] the unaliased
-/// path uses. A value already carrying that label is refused rather than
-/// doubled, and so is a wildcard, which no CNAME can point at.
-pub fn alias_record_name(alias: &str) -> anyhow::Result<Option<String>> {
-    let alias = alias.trim();
-    if alias.is_empty() {
-        return Ok(None);
-    }
-    let bare = alias.trim_end_matches('.');
-    if bare.starts_with('*') {
-        anyhow::bail!("signer.relay.dns01.challenge_alias ({alias}) cannot be a wildcard");
-    }
-    if bare.to_ascii_lowercase().starts_with("_acme-challenge.") {
-        anyhow::bail!(
-            "signer.relay.dns01.challenge_alias ({alias}) is a domain: drop the leading \
-             _acme-challenge., which is added to it"
-        );
-    }
-    let name = format!("{}.", acme_proxy_net::challenge::dns_01::record_name(bare));
-    Name::from_utf8(&name).map_err(|error| {
-        anyhow::anyhow!("signer.relay.dns01.challenge_alias ({alias}) is not a DNS name: {error}")
-    })?;
-    Ok(Some(name))
 }
 
 /// Maps the configured algorithm name to hickory's enum. Only the HMAC-SHA2
@@ -415,8 +340,32 @@ mod tests {
             zone: "example.org.".to_string(),
             tsig_key_name: "acme-key.".to_string(),
             tsig_key_secret: BASE64_STANDARD.encode(b"0123456789abcdef0123456789abcdef"),
+            tsig_key_secret_file: String::new(),
             tsig_algorithm: "hmac-sha256".to_string(),
         }
+    }
+
+    /// The secret can come from a file, which wins and is trimmed of its
+    /// newline; an unreadable one is refused by its key's name.
+    #[test]
+    fn the_tsig_secret_can_come_from_a_file() {
+        use base64::prelude::*;
+        let dir = acme_proxy_core::testutil::TempDir::new("rfc2136-secret");
+        let path = dir.path().join("tsig.secret");
+        let from_file = BASE64_STANDARD.encode(b"another-secret-from-the-file");
+        std::fs::write(&path, format!("{from_file}\n")).unwrap();
+
+        let mut cfg = config();
+        cfg.tsig_key_secret = "!!!not base64, and ignored!!!".to_string();
+        cfg.tsig_key_secret_file = path.to_str().unwrap().to_string();
+        assert!(Rfc2136Updater::from_config(&cfg).is_ok());
+
+        cfg.tsig_key_secret_file = "/nonexistent/tsig.secret".to_string();
+        let error = Rfc2136Updater::from_config(&cfg).err().unwrap().to_string();
+        assert!(
+            error.starts_with("signer.relay.dns01.rfc2136.tsig_key_secret_file"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -539,36 +488,6 @@ mod tests {
                 .txt_record("_acme-challenge.WWW.Example.ORG.", "value")
                 .is_ok()
         );
-    }
-
-    /// The alias is a domain: `_acme-challenge.` is added once, the result is
-    /// absolute with or without a trailing dot, and empty means "off".
-    #[test]
-    fn an_alias_becomes_one_absolute_record_name() {
-        assert_eq!(alias_record_name("").unwrap(), None);
-        assert_eq!(alias_record_name("  ").unwrap(), None);
-        for alias in ["acme-alias.net", "acme-alias.net.", " acme-alias.net. "] {
-            assert_eq!(
-                alias_record_name(alias).unwrap().as_deref(),
-                Some("_acme-challenge.acme-alias.net."),
-                "{alias:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unusable_alias_is_refused_by_key_name() {
-        for (alias, expected) in [
-            ("*.acme-alias.net", "wildcard"),
-            ("_ACME-Challenge.acme-alias.net.", "drop the leading"),
-            ("not a dns name", "not a DNS name"),
-        ] {
-            let error = alias_record_name(alias).unwrap_err().to_string();
-            assert!(
-                error.contains("challenge_alias") && error.contains(expected),
-                "{alias:?}: {error}"
-            );
-        }
     }
 
     /// The zone test the startup check on the alias shares with every update.

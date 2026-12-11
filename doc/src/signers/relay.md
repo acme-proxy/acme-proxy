@@ -117,20 +117,25 @@ implementation for at all. Nothing falls back: if the upstream authorization
 does not offer the type the strategy names, the relay says so and stops, rather
 than trying a type it could not finish.
 
-### `dns01` (RFC 2136 TSIG)
-This is the strategy that can prove a wildcard. The proxy intercepts internal
-HTTP-01 or DNS-01 challenges, but to satisfy the external CA, the proxy solves
-the external DNS-01 challenge itself. It does this using an `rfc2136` provider
-powered by `hickory-proto`. It securely authenticates with the DNS server using
-TSIG (Transaction Signature) to publish the TXT record. **Note:** The TXT record
-uses the thumbprint of the proxy's upstream account key, *not* the internal
-client's key.
+### `dns01`
+This is the strategy that can prove a wildcard. The proxy publishes the TXT
+record the upstream asks for itself, through one of the [DNS
+providers](dns_providers.md): an RFC 2136 update signed with a TSIG key, a
+script of your own, or the API of Cloudflare, Route 53, Cloud DNS, DigitalOcean,
+Linode, DNSimple or OVHcloud. **Note:** The TXT record uses the thumbprint of
+the proxy's upstream account key, *not* the internal client's key.
+
+For an order with several names, every record is published first, the
+[propagation wait](#signerrelaydns01propagation) runs once, and only then is the
+upstream asked to validate each name. Every record is removed again afterwards,
+whether validation passed or not.
 
 #### DNS alias mode
 
-By default the record is written at `_acme-challenge.<domain>`, so the update
-key needs write access to every zone an endpoint issues for. Alias mode moves
-the record to one name in a zone set aside for it, the way acme.sh's
+By default the record is written at `_acme-challenge.<domain>`, so the
+provider's credential needs write access to every zone an endpoint issues for.
+Alias mode moves the record to one name in a zone set aside for it, the way
+acme.sh's
 `--challenge-alias` does. Delegate each domain once with a CNAME, then point
 `zone` and `challenge_alias` at the alias zone:
 
@@ -143,7 +148,7 @@ _acme-challenge.api.example.org.  CNAME  _acme-challenge.acme-alias.net.
 [signer.relay.dns01]
 challenge_alias = "acme-alias.net."
 
-[signer.relay.dns01.rfc2136]
+[signer.relay.dns01.rfc2136]    # or the section of the provider in use
 zone = "acme-alias.net."
 ```
 
@@ -156,7 +161,7 @@ good.
 
 Whoever can write the alias name can pass `dns-01` for every domain pointing at
 it. Domains that must not share that power belong in separate endpoints, each
-with its own alias and key.
+with its own alias and credential.
 
 ### `http01`
 The proxy answers the upstream's `http-01` challenge by serving the key
@@ -351,60 +356,19 @@ Only consulted when `challenge_strategy = "dns01"`.
 
 **`provider`** (`String`) — *Default: `"rfc2136"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__PROVIDER`*
 
-DNS provider used to publish the upstream TXT record. `rfc2136` is currently the
-only implementation.
+The [DNS provider](dns_providers.md) that publishes the upstream TXT record:
+`rfc2136`, `script`, `cloudflare`, `route53`, `google`, `digitalocean`,
+`linode`, `dnsimple` or `ovh`. Only that provider's section is read. Any other
+value is a startup error.
 
 **`challenge_alias`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CHALLENGE_ALIAS`*
 
 A domain, e.g. `acme-alias.net.`, under which every challenge record is
 published as `_acme-challenge.<alias>` — see [DNS alias mode](#dns-alias-mode).
 Empty publishes at each domain's own `_acme-challenge` name. The alias must lie
-inside `rfc2136.zone`; one outside it, a wildcard, or a value that already
-starts with `_acme-challenge.` is a **startup error**.
-
-### `[signer.relay.dns01.rfc2136]`
-
-All default to `""` and are required once the `dns01` strategy is selected.
-
-**`server`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER`*
-`host:port` of the nameserver accepting the dynamic update, e.g. `10.0.0.53:53`.
-This is the update target, distinct from `dns.resolver`, which governs
-*lookups*.
-
-**`zone`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE`*
-The zone the update is sent for, fully qualified with a trailing dot, e.g.
-`internal.company.com.`.
-
-**`tsig_key_name`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME`*
-Name of the TSIG key the update is signed with.
-
-**`tsig_key_secret`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET`*
-The TSIG shared secret, in **standard** base64 — note this differs from EAB
-secrets, which are base64url. A value that is not valid base64 is a **startup
-error**, not a runtime one. This key is legitimately long-lived, so unlike a
-one-shot EAB credential it belongs in configuration; still prefer the
-environment variable over a file on disk.
-
-**`tsig_algorithm`** (`String`) — *Default: `""` (read as `hmac-sha256`) | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM`*
-The TSIG algorithm: `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Must match
-the key as your nameserver defines it.
-
-Records are added and removed by value, so other TXT values at the same name —
-another order's for that name, or ones this server did not write — are left
-alone. The challenge name must lie inside `zone`; one outside it is refused
-before anything is sent.
-
-Updates are sent over UDP and retried over TCP when the response is truncated —
-a TSIG-signed update readily exceeds 512 bytes, so the TCP path is a normal
-occurrence rather than an edge case.
-Only a UDP answer from `server` itself is accepted.
-
-A successful answer counts only when it is TSIG-signed by the configured key,
-for this update, within the server's time window (RFC 8945); anything else fails
-the update. A refusal is reported as the server sent it, with its TSIG error
-explained: `BADKEY` means the server does not know `tsig_key_name` under
-`tsig_algorithm`, `BADSIG` that `tsig_key_secret` does not match, and `BADTIME`
-that the two clocks disagree.
+inside the provider's `zone`; one outside it, a wildcard, or a value that
+already starts with `_acme-challenge.` is a **startup error**. The `script`
+provider has no zone, so its alias is not checked.
 
 ### `[signer.relay.dns01.propagation]`
 
@@ -417,17 +381,19 @@ order and, at a public CA, counts against its failed-validation limit.
 
 `none` triggers the challenge right after the update succeeds, which is right
 when the update server is itself what the CA asks. `delay` sleeps `delay`
-first, for a provider that accepts an update before serving it (a DNS API behind
-an RFC 2136 bridge) or secondaries that lag their primary. Any other value is a
-startup error.
+first, for a provider that accepts an update before serving it — every API
+provider does — or secondaries that lag their primary. Any other value is a
+startup error. Route 53 and Cloud DNS are also waited on until they report the
+change applied, before the delay starts.
 
 **`delay`** (`Duration`) — *Default: `"30s"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__DELAY`*
 
 Seconds to wait under `delay`; ignored under `none`. Zero is refused (use
 `none`), and so is a value not less than `poll_timeout`, which bounds the
-whole relay attempt. The delay runs once for **each name** in the order, so a
-multi-name order needs `poll_timeout` above the delay times the number of
-names plus the time the upstream takes.
+whole relay attempt. The delay runs **once per order**: every record is
+published first, then the relay waits, then it asks the upstream to validate
+each name in turn. `poll_timeout` still has to cover the delay plus the time
+the upstream takes over every name.
 
 The wait is a fixed delay rather than a poll of a public resolver on purpose. A
 CA resolves through the zone's authoritative nameservers itself, while a

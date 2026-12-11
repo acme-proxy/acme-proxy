@@ -22,6 +22,7 @@
   - [Local CA](signers/local_ca.md)
     - [Hardware Keys (PKCS#11)](signers/local_ca_hsm.md)
   - [Relay](signers/relay.md)
+    - [DNS Providers](signers/dns_providers.md)
   - [Custom Script](signers/custom.md)
 - [Challenge Validation](challenges/index.md)
   - [HTTP-01](challenges/http_01.md)

@@ -253,7 +253,7 @@ async fn an_unknown_dns_provider_is_a_startup_error() {
     let dir = TempDir::new("upstream");
     let mut cfg = config(&upstream, &dir);
     cfg.challenge_strategy = "dns01".to_string();
-    cfg.dns01.provider = "route53".to_string();
+    cfg.dns01.provider = "azure".to_string();
 
     let error = startup_error(RelaySigner::from_config(
         &cfg,
@@ -263,7 +263,13 @@ async fn an_unknown_dns_provider_is_a_startup_error() {
             test_queue(database().await),
         ),
     ));
-    assert!(error.contains("route53"), "{error}");
+    assert!(error.contains("azure"), "{error}");
+    // As in `an_unknown_challenge_strategy_is_a_startup_error`, the message is
+    // the only place a reader learns the set.
+    assert!(
+        error.contains("rfc2136, script, cloudflare"),
+        "the refusal must name what IS supported: {error}"
+    );
 }
 
 /// A backend rebuilt by a configuration reload serves what the outgoing one

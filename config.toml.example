@@ -51,6 +51,10 @@
 #     [signer.relay.eab]                upstream EAB bootstrap credential
 #     [signer.relay.dns01]              solving the upstream's DNS-01
 #     [signer.relay.dns01.rfc2136]      the TSIG-authenticated DNS update
+#     [signer.relay.dns01.script]       ... or your own script
+#     [signer.relay.dns01.<api>]        ... or a DNS API: cloudflare, route53,
+#                                       google, digitalocean, linode,
+#                                       dnsimple, ovh
 #     [signer.relay.dns01.propagation]  waiting before the upstream looks
 #     [signer.custom]                   shelling out to a script
 #   [challenge]                [per-endpoint]  how control of a name is proven
@@ -668,14 +672,19 @@ kid = ""                            # ACME_PROXY_SIGNER__RELAY__EAB__KID
 hmac_key = ""                       # ACME_PROXY_SIGNER__RELAY__EAB__HMAC_KEY
 
 [signer.relay.dns01]
-# Only read when challenge_strategy = "dns01". The only provider is "rfc2136",
-# which works with any authoritative server implementing RFC 2136 dynamic
-# update (BIND, PowerDNS, Knot, CoreDNS with the `update` plugin) rather than
-# tying the server to one cloud vendor's API.
+# Only read when challenge_strategy = "dns01". Which provider writes the
+# record — only its own section below is read:
+#   "rfc2136"  (default) any authoritative server implementing RFC 2136
+#              dynamic update: BIND, PowerDNS, Knot, CoreDNS with `update`
+#   "script"   your own script, for any other DNS host
+#   "cloudflare", "route53", "google", "digitalocean", "linode", "dnsimple",
+#   "ovh"      that provider's HTTP API — pair it with propagation.mode = "delay"
+# The book's "DNS Providers" page has each one's least-privilege credential.
 provider = "rfc2136"                # ACME_PROXY_SIGNER__RELAY__DNS01__PROVIDER
 # DNS alias mode: publish every challenge record at _acme-challenge.<alias>
 # instead of _acme-challenge.<domain>, after CNAMEing each domain's
-# _acme-challenge name there once. The alias must lie inside rfc2136.zone.
+# _acme-challenge name there once. The alias must lie inside the provider's
+# zone (the script provider has none to check).
 # Empty (the default) writes in each domain's own zone.
 challenge_alias = ""                # ACME_PROXY_SIGNER__RELAY__DNS01__CHALLENGE_ALIAS
 
@@ -687,12 +696,86 @@ zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__
 tsig_key_name = ""                  # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME
 # SENSITIVE — but unlike the EAB credential this one is long-lived, since every
 # update needs it, so it legitimately lives in configuration. Prefer the
-# environment variable to a file on disk. Standard base64, as `dnssec-keygen`
-# and BIND emit it — note this is NOT base64url, unlike the EAB secret.
+# environment variable or tsig_key_secret_file to writing it here. Standard
+# base64, as `dnssec-keygen` and BIND emit it — note this is NOT base64url,
+# unlike the EAB secret.
 tsig_key_secret = ""                # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET
+# A file holding the secret instead; wins over tsig_key_secret when set.
+tsig_key_secret_file = ""           # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE
 # hmac-sha256 (default), hmac-sha384 or hmac-sha512. HMAC-MD5 is deliberately
 # not offered.
 tsig_algorithm = "hmac-sha256"      # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM
+
+[signer.relay.dns01.script]
+# Runs once per record and action, with an EMPTY environment apart from PATH
+# and ACME_PROXY_DNS01_ACTION (upsert|delete), ACME_PROXY_DNS01_NAME (absolute)
+# and ACME_PROXY_DNS01_VALUE; the same three arrive on stdin as JSON. Exit 0
+# is success. upsert adds beside any other value at the name; delete removes
+# only this value; either succeeds when there is nothing to do.
+script_path = ""                    # ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__SCRIPT_PATH
+args = []                           # ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__ARGS (comma-separated)
+# Must be shorter than signer.relay.poll_timeout.
+timeout = "30s"                     # ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT
+
+# Every secret below has a *_file sibling that wins when set: a path to a file
+# holding it, trimmed of its trailing newline. A file is read when the signer
+# is built, so changing only the file needs a restart.
+
+[signer.relay.dns01.cloudflare]
+# SENSITIVE — an API token with Zone / DNS / Edit on this zone, never the
+# global API key.
+api_token = ""                      # ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN
+api_token_file = ""                 # ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN_FILE
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__ZONE
+# 32 hex digits, from the zone's Overview page.
+zone_id = ""                        # ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__ZONE_ID
+
+[signer.relay.dns01.route53]
+# An IAM access key allowed ListResourceRecordSets and ChangeResourceRecordSets
+# on this hosted zone, and GetChange. Static keys only.
+access_key_id = ""                  # ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__ACCESS_KEY_ID
+secret_access_key = ""              # ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__SECRET_ACCESS_KEY
+secret_access_key_file = ""         # ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__SECRET_ACCESS_KEY_FILE
+hosted_zone_id = ""                 # ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__HOSTED_ZONE_ID
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__ZONE
+
+[signer.relay.dns01.google]
+# SENSITIVE FILE — the service account's JSON key. Its token_uri is ignored.
+credentials_file = ""               # ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__CREDENTIALS_FILE
+project = ""                        # ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__PROJECT
+# The managed zone's name in Cloud DNS (e.g. "example-com"), not its DNS name.
+managed_zone = ""                   # ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__MANAGED_ZONE
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__ZONE
+
+[signer.relay.dns01.digitalocean]
+api_token = ""                      # ACME_PROXY_SIGNER__RELAY__DNS01__DIGITALOCEAN__API_TOKEN
+api_token_file = ""                 # ACME_PROXY_SIGNER__RELAY__DNS01__DIGITALOCEAN__API_TOKEN_FILE
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__DIGITALOCEAN__ZONE
+
+[signer.relay.dns01.linode]
+# Linode serves a change slowly: use propagation.mode = "delay" with delay of
+# at least "120s", and raise poll_timeout above it.
+api_token = ""                      # ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__API_TOKEN
+api_token_file = ""                 # ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__API_TOKEN_FILE
+domain_id = ""                      # ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__DOMAIN_ID
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__LINODE__ZONE
+
+[signer.relay.dns01.dnsimple]
+api_token = ""                      # ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__API_TOKEN
+api_token_file = ""                 # ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__API_TOKEN_FILE
+account_id = ""                     # ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__ACCOUNT_ID
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__DNSIMPLE__ZONE
+
+[signer.relay.dns01.ovh]
+# "ovh-eu", "ovh-ca" or "ovh-us". The consumer key needs only GET, POST and
+# DELETE on /domain/zone/<zone>/*.
+endpoint = ""                       # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__ENDPOINT
+application_key = ""                # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__APPLICATION_KEY
+application_secret = ""             # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__APPLICATION_SECRET
+application_secret_file = ""        # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__APPLICATION_SECRET_FILE
+consumer_key = ""                   # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__CONSUMER_KEY
+consumer_key_file = ""              # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__CONSUMER_KEY_FILE
+zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__OVH__ZONE
 
 [signer.relay.dns01.propagation]
 # What to wait for between publishing the record and asking the upstream to
@@ -701,12 +784,13 @@ tsig_algorithm = "hmac-sha256"      # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__
 #   "none"  — trigger right after the update (the default). Right when the
 #             update server is itself what the CA asks.
 #   "delay" — sleep delay first. For a provider that accepts an update
-#             before serving it (an API behind an RFC 2136 bridge), or
-#             secondaries that lag the primary.
+#             before serving it (every API provider above), or secondaries
+#             that lag the primary. route53 and google are also waited on
+#             until they report the change applied.
 mode = "none"                       # ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__MODE
 # Only read under mode = "delay". Must be less than poll_timeout, which
-# bounds the whole attempt — and the delay runs once PER NAME in the order, so
-# raise poll_timeout for a multi-name order.
+# bounds the whole attempt. The delay runs once per order, after every record
+# is published; poll_timeout must also cover the upstream validating each name.
 delay = "30s"                       # ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__DELAY
 
 [signer.custom]
@@ -1504,8 +1588,9 @@ contact_domains = []                # ACME_PROXY_NOTIFY__EXPIRY__CONTACT_DOMAINS
 # CONNECT tunnel, since it is TLS rather than HTTP).
 #
 # Not everything outbound: SMTP (notify.email) and the RFC 2136 DNS updates
-# signer.relay.dns01 makes are not HTTP and keep dialling directly. An estate
-# whose egress is proxy-only needs a separate route for those two.
+# of signer.relay.dns01's rfc2136 provider are not HTTP and keep dialling
+# directly. An estate whose egress is proxy-only needs a separate route for
+# those two. The relay's DNS API providers are HTTP and go through here.
 #
 # Every key is empty by default, which means no proxy at all. Each falls back
 # to its conventional environment variable when left empty:

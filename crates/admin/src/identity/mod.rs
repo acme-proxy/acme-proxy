@@ -209,18 +209,6 @@ impl Providers {
     }
 }
 
-/// Reads a secret that may come from a file: `file` wins when set, trimmed of
-/// trailing whitespace (an editor's newline is not part of a password) --
-/// `signer.local_ca.pkcs11.pin_file`'s rule.
-pub(crate) fn read_secret(inline: &str, file: &str, setting: &str) -> anyhow::Result<String> {
-    if file.trim().is_empty() {
-        return Ok(inline.to_string());
-    }
-    let contents = std::fs::read_to_string(file.trim())
-        .map_err(|error| anyhow::anyhow!("{setting}: cannot read {}: {error}", file.trim()))?;
-    Ok(contents.trim_end().to_string())
-}
-
 /// Whether `url` names this host -- the one place a provider may be reached
 /// without TLS (`ldap://` without StartTLS, an `http://` issuer), because a
 /// password or a client secret crossing it never leaves the machine.
@@ -727,27 +715,6 @@ mod tests {
                 "{url}"
             );
         }
-    }
-
-    #[test]
-    fn a_secret_file_wins_and_is_trimmed() {
-        let dir = acme_proxy_core::testutil::TempDir::new("identity-secret");
-        let path = dir.path().join("secret");
-        std::fs::write(&path, "from-file\n").unwrap();
-        let file = path.to_str().unwrap();
-        assert_eq!(read_secret("inline", file, "k").unwrap(), "from-file");
-        assert_eq!(read_secret("inline", "", "k").unwrap(), "inline");
-        let missing = read_secret(
-            "inline",
-            "/nonexistent/secret",
-            "admin.auth.ldap.ad.bind_password_file",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            missing.starts_with("admin.auth.ldap.ad.bind_password_file"),
-            "{missing}"
-        );
     }
 
     #[test]

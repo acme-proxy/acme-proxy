@@ -27,12 +27,12 @@ use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use url::Url;
 
-use acme_proxy_core::config::OidcProviderConfig;
+use acme_proxy_core::config::{OidcProviderConfig, read_secret};
 use acme_proxy_core::jws::jwt::{IdTokenExpectations, JwkSet, JwtError, verify_id_token};
 use acme_proxy_net::http_client::Outbound;
 
 use super::http::Client;
-use super::{ExternalIdentity, RoleMap, SignInError, read_secret};
+use super::{ExternalIdentity, RoleMap, SignInError};
 
 /// How long a discovery document is trusted before it is fetched again.
 pub const DISCOVERY_TTL: Duration = Duration::from_secs(3600);

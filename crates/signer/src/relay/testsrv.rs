@@ -75,6 +75,13 @@ pub struct Script {
     pub pose_challenge: bool,
     /// Offer `http-01` on that authorization instead of the default `dns-01`.
     pub offer_http01: bool,
+    /// Authorizations posed beyond the first, for `nameN.example.com`
+    /// (`N` from 2): an order for several names, each of which must be
+    /// answered before the order leaves `pending`.
+    pub extra_authorizations: usize,
+    /// Authorizations, counted from the first, that are `valid` before
+    /// anything is triggered — one the account proved for another order.
+    pub prevalidated: usize,
     /// Offer a challenge type carrying **no `token`**, ahead of the one the
     /// relay answers.
     ///
@@ -137,6 +144,8 @@ struct Counters {
     bad_nonce_sent: AtomicUsize,
     /// Set once the posed challenge has been triggered.
     challenge_triggered: AtomicUsize,
+    /// Which authorizations' challenges have been triggered, by index.
+    triggered: std::sync::Mutex<std::collections::BTreeSet<usize>>,
     /// Triggers of the tokenless challenge — the one the relay must never
     /// pick, since it could not answer it.
     tokenless_triggered: AtomicUsize,
@@ -513,8 +522,10 @@ async fn route(
             )
         }
         // A posed challenge holds the order at `pending` until it is answered.
-        "/authz/1" => {
-            let answered = counters.challenge_triggered.load(Ordering::SeqCst) > 0;
+        path if index_of(path, "/authz/").is_some() => {
+            let index = index_of(path, "/authz/").unwrap_or(1);
+            let answered =
+                index <= script.prevalidated || counters.triggered.lock().unwrap().contains(&index);
             // With a responder configured, "answered" is not enough: the file
             // has to have been served with the right bytes, exactly as a real
             // CA decides it.
@@ -532,10 +543,12 @@ async fn route(
             } else {
                 "dns-01"
             };
-            let identifier = if script.wildcard_identifier {
-                "*.example.com"
+            let identifier = if index > 1 {
+                format!("name{index}.example.com")
+            } else if script.wildcard_identifier {
+                "*.example.com".to_string()
             } else {
-                "example.com"
+                "example.com".to_string()
             };
             let mut challenges = Vec::new();
             if script.offer_tokenless_challenge {
@@ -550,7 +563,7 @@ async fn route(
             }
             challenges.push(json!({
                 "type": typ,
-                "url": format!("{base}/chall/1"),
+                "url": format!("{base}/chall/{index}"),
                 "token": CHALLENGE_TOKEN,
                 "status": status,
             }));
@@ -570,7 +583,12 @@ async fn route(
             counters.tokenless_triggered.fetch_add(1, Ordering::SeqCst);
             json_response(200, &json!({ "status": "processing" }), None, counters)
         }
-        "/chall/1" => {
+        path if index_of(path, "/chall/").is_some() => {
+            counters
+                .triggered
+                .lock()
+                .unwrap()
+                .insert(index_of(path, "/chall/").unwrap_or(1));
             counters.challenge_triggered.fetch_add(1, Ordering::SeqCst);
             if let Some(responder) = &script.http01_responder {
                 // The whole claim of the `http01` strategy is that something
@@ -613,7 +631,10 @@ async fn route(
                 );
             }
             // While a posed challenge is unanswered the order stays pending.
-            if script.pose_challenge && counters.challenge_triggered.load(Ordering::SeqCst) == 0 {
+            if script.pose_challenge
+                && counters.triggered.lock().unwrap().len() + script.prevalidated
+                    <= script.extra_authorizations
+            {
                 return json_response(
                     200,
                     &order_object(base, "pending", false, script),
@@ -696,10 +717,18 @@ async fn route(
     }
 }
 
+/// The `N` of `<prefix>N`, for the numbered authorization and challenge
+/// resources.
+fn index_of(path: &str, prefix: &str) -> Option<usize> {
+    path.strip_prefix(prefix)?.parse().ok()
+}
+
 fn order_object(base: &str, status: &str, with_certificate: bool, script: &Script) -> Value {
     let mut object = json!({
         "status": status,
-        "authorizations": [format!("{base}/authz/1")],
+        "authorizations": (1..=1 + script.extra_authorizations)
+            .map(|index| format!("{base}/authz/{index}"))
+            .collect::<Vec<_>>(),
     });
     if !script.omit_finalize_url {
         object["finalize"] = json!(format!("{base}/order/1/finalize"));
