@@ -632,7 +632,7 @@ async fn answer_dns01(
     // challenge record has no reason to outlive the attempt.
     for record in &published {
         if let Err(error) = updater.delete_txt(&record.fqdn, &record.value).await {
-            warn!(event = "signer_relay_dns_01_cleanup_failed", outcome = "failure", name = %record.fqdn, identifier = %record.identifier, error = %error);
+            warn!(event = "signer_relay_dns_01_cleanup_failed", outcome = "failure", provider = updater.provider(), name = %record.fqdn, identifier = %record.identifier, error = %error);
         }
     }
     outcome
@@ -663,7 +663,10 @@ async fn settle_and_trigger(
     // `trigger_and_await`), which no retry of this job can undo. Once, for
     // every record: they were all published before it started.
     if let Some(first) = published.first() {
-        inner.dns01_propagation.wait(&first.fqdn).await;
+        inner
+            .dns01_propagation
+            .wait(updater.provider(), &first.fqdn)
+            .await;
     }
     for record in published {
         trigger_and_await(inner, &record.challenge_url, &record.authz_url).await?;

@@ -177,6 +177,10 @@ impl OvhUpdater {
 
 #[async_trait]
 impl DnsUpdater for OvhUpdater {
+    fn provider(&self) -> &'static str {
+        "ovh"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let body = json!({

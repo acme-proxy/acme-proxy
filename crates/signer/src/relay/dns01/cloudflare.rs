@@ -196,6 +196,10 @@ impl CloudflareUpdater {
 
 #[async_trait]
 impl DnsUpdater for CloudflareUpdater {
+    fn provider(&self) -> &'static str {
+        "cloudflare"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = bare(&check_in_zone(&self.zone, name)?);
         let url = Url::parse(&self.records_url()).map_err(|error| error.to_string())?;

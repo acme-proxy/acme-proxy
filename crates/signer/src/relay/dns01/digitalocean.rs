@@ -88,6 +88,10 @@ impl DigitalOceanUpdater {
 
 #[async_trait]
 impl DnsUpdater for DigitalOceanUpdater {
+    fn provider(&self) -> &'static str {
+        "digitalocean"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let relative = relative_name(&self.zone, &name);

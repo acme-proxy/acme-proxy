@@ -84,14 +84,16 @@ impl Propagation {
         }
     }
 
-    /// Waits as configured before the record at `name` is validated.
-    pub(super) async fn wait(&self, name: &str) {
+    /// Waits as configured before the record at `name`, published through
+    /// `provider`, is validated.
+    pub(super) async fn wait(&self, provider: &str, name: &str) {
         match self {
             Self::None => {}
             Self::Delay(delay) => {
                 debug!(
                     event = "signer_relay_dns_01_propagation_waited",
                     outcome = "progress",
+                    provider = provider,
                     name = %name,
                     delay_ms = acme_proxy_core::logfields::millis(*delay),
                 );
@@ -170,7 +172,9 @@ mod tests {
     #[tokio::test]
     async fn none_returns_at_once() {
         let started = Instant::now();
-        Propagation::None.wait("_acme-challenge.example.org.").await;
+        Propagation::None
+            .wait("rfc2136", "_acme-challenge.example.org.")
+            .await;
         assert!(started.elapsed() < Duration::from_millis(100));
     }
 
@@ -178,7 +182,7 @@ mod tests {
     async fn delay_waits_its_duration() {
         let started = Instant::now();
         Propagation::Delay(Duration::from_millis(150))
-            .wait("_acme-challenge.example.org.")
+            .wait("rfc2136", "_acme-challenge.example.org.")
             .await;
         assert!(started.elapsed() >= Duration::from_millis(150));
     }

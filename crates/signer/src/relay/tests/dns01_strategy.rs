@@ -34,6 +34,10 @@ impl StubUpdater {
 
 #[async_trait]
 impl dns01::DnsUpdater for StubUpdater {
+    fn provider(&self) -> &'static str {
+        "stub"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let so_far = self.published.lock().unwrap().len();
         if self.fail || self.fail_after.is_some_and(|limit| so_far >= limit) {

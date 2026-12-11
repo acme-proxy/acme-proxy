@@ -88,6 +88,10 @@ impl ScriptUpdater {
 
 #[async_trait]
 impl DnsUpdater for ScriptUpdater {
+    fn provider(&self) -> &'static str {
+        "script"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         self.run("upsert", name, value).await
     }

@@ -89,6 +89,10 @@ impl DnsimpleUpdater {
 
 #[async_trait]
 impl DnsUpdater for DnsimpleUpdater {
+    fn provider(&self) -> &'static str {
+        "dnsimple"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let body = json!({

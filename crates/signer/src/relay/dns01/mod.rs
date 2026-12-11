@@ -101,6 +101,10 @@ use acme_proxy_net::http_client::Outbound;
 /// the relay.
 #[async_trait]
 pub trait DnsUpdater: Send + Sync {
+    /// The provider's name as `signer.relay.dns01.provider` spells it, for the
+    /// `provider` field of every log line about its records.
+    fn provider(&self) -> &'static str;
+
     /// Publishes a TXT record at `name` (absolute, with its trailing dot)
     /// holding `value`.
     ///
@@ -590,8 +594,9 @@ mod tests {
         let dir = acme_proxy_core::testutil::TempDir::new("dns01-build");
         for (provider, mut cfg) in every_provider(&dir) {
             cfg.challenge_alias = "alias.example.com".into();
-            let (_, alias) = build(&cfg, stub::outbound(), settle())
+            let (updater, alias) = build(&cfg, stub::outbound(), settle())
                 .unwrap_or_else(|error| panic!("{provider}: {error}"));
+            assert_eq!(updater.provider(), provider, "the name its logs carry");
             assert_eq!(
                 alias.as_deref(),
                 Some("_acme-challenge.alias.example.com."),

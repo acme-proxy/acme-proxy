@@ -298,6 +298,10 @@ impl Route53Updater {
 
 #[async_trait]
 impl DnsUpdater for Route53Updater {
+    fn provider(&self) -> &'static str {
+        "route53"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()

@@ -96,6 +96,10 @@ impl LinodeUpdater {
 
 #[async_trait]
 impl DnsUpdater for LinodeUpdater {
+    fn provider(&self) -> &'static str {
+        "linode"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let body = json!({

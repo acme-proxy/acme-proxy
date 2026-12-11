@@ -393,6 +393,10 @@ impl GoogleUpdater {
 
 #[async_trait]
 impl DnsUpdater for GoogleUpdater {
+    fn provider(&self) -> &'static str {
+        "google"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let fqdn = check_in_zone(&self.zone, name)?
             .to_ascii()

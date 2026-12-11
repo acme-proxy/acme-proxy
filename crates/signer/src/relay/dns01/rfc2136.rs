@@ -235,7 +235,8 @@ impl Rfc2136Updater {
         {
             debug!(
                 event = "signer_relay_dns_01_update_truncated",
-                outcome = "progress"
+                outcome = "progress",
+                provider = "rfc2136",
             );
             return self.exchange_tcp(request).await;
         }
@@ -277,6 +278,10 @@ impl Rfc2136Updater {
 
 #[async_trait]
 impl DnsUpdater for Rfc2136Updater {
+    fn provider(&self) -> &'static str {
+        "rfc2136"
+    }
+
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let record = self.txt_record(name, value)?;
         let mut rrset = RecordSet::new(record.name.clone(), RecordType::TXT, 0);
