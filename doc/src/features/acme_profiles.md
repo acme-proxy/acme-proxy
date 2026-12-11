@@ -80,6 +80,11 @@ directory_url = "https://acme-v02.api.letsencrypt.org/directory"
 profile = "shortlived"
 ```
 
+An upstream whose profiles set no lifetime, such as Google Trust Services, is
+asked for one with `leaf_validity`. It puts a `notAfter` on every upstream
+order instead; see [Short-lived
+certificates](../signers/relay.md#short-lived-certificates).
+
 Either way a client's `notAfter` can only shorten a certificate, and
 [renewal information](renewal_info.md) follows each certificate's own lifetime,
 `Retry-After` included, so ARI-aware clients renew in time without a setting of

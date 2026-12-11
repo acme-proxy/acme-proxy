@@ -442,19 +442,21 @@ impl LocalCa {
 }
 
 /// Refuses, at startup, a leaf lifetime outside [`MIN_LEAF_VALIDITY`] and
-/// [`MAX_LEAF_VALIDITY`], naming `key` — the CA's own `leaf_validity` or one
-/// profile's. Not met at the first issuance instead: `clamp_leaf_validity` adds
-/// this much to the clock, and a value past what `OffsetDateTime` can hold
-/// panics there, inside a signing job.
-fn check_leaf_validity(key: &str, leaf_validity: ConfigDuration) -> anyhow::Result<()> {
+/// [`MAX_LEAF_VALIDITY`], naming `key` — the CA's own `leaf_validity`, one
+/// profile's, or the lifetime a relay asks its upstream for. Not met at the
+/// first issuance instead: `clamp_leaf_validity` adds this much to the clock,
+/// and a value past what `OffsetDateTime` can hold panics there, inside a
+/// signing job.
+pub(crate) fn check_leaf_validity(key: &str, leaf_validity: ConfigDuration) -> anyhow::Result<()> {
     anyhow::ensure!(
         leaf_validity <= MAX_LEAF_VALIDITY,
         "{key} = \"{leaf_validity}\" is beyond the \"{MAX_LEAF_VALIDITY}\" ceiling"
     );
     anyhow::ensure!(
         leaf_validity >= MIN_LEAF_VALIDITY,
-        "{key} = \"{leaf_validity}\" is below the \"{MIN_LEAF_VALIDITY}\" floor: every \
-         leaf is also backdated by an hour, which would be most of a shorter lifetime"
+        "{key} = \"{leaf_validity}\" is below the \"{MIN_LEAF_VALIDITY}\" floor: a \
+         certificate this short is gone before a client has installed it (and a \
+         local_ca leaf is also backdated by an hour)"
     );
     Ok(())
 }

@@ -105,6 +105,16 @@ pub struct RelayConfig {
     /// list, so restricting that list is how it forces one, while a relay's
     /// list belongs to the upstream.
     pub profile: String,
+    /// The lifetime every upstream order asks for, as RFC 8555 §7.4's
+    /// `notAfter` (now plus this), whatever a client asked for. A client's
+    /// earlier `notAfter` is sent instead: a client can shorten a certificate,
+    /// never extend it. `"0s"` (the default) sends no `notAfter`, and the
+    /// upstream decides.
+    ///
+    /// How an upstream without a short-lived profile, such as Google Trust
+    /// Services, is asked for one. Opt-in, because an upstream that does not
+    /// honour the field (Let's Encrypt) refuses every order carrying it.
+    pub leaf_validity: ConfigDuration,
     pub dns01: Dns01Config,
     pub eab: RelayEabConfig,
 }
@@ -119,6 +129,7 @@ impl Default for RelayConfig {
             poll_interval: ConfigDuration::from_millis(2000),
             poll_timeout: ConfigDuration::from_secs(300),
             profile: String::new(),
+            leaf_validity: ConfigDuration::ZERO,
             dns01: Dns01Config::default(),
             eab: RelayEabConfig::default(),
         }

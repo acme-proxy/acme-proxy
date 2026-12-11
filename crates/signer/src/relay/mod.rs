@@ -45,7 +45,7 @@ use crate::{
     AcmeProfiles, IssueOutcome, OrderRequest, RenewalWindow, RevocationRoute, SignerBackend,
     SignerError, SignerInfo,
 };
-use acme_proxy_core::config::RelayConfig;
+use acme_proxy_core::config::{ConfigDuration, RelayConfig};
 use acme_proxy_core::identifier::Identifier;
 use acme_proxy_jobs::jobs::JobQueue;
 use acme_proxy_store::db::Database;
@@ -122,6 +122,9 @@ struct Inner {
     /// reason as `dns01_propagation`.
     dns01_alias: Option<String>,
     poll: PollConfig,
+    /// `signer.relay.leaf_validity`, when set: the lifetime every upstream
+    /// order asks for as its `notAfter`. See [`upstream_not_after`].
+    leaf_validity: Option<Duration>,
     /// The whole `endpoint name -> dispatcher` map, not merely the endpoints this
     /// backend relays for: a cheap clone either way, and it sidesteps keeping a
     /// second, filtered copy in sync. `settle()` looks up the right one by
@@ -213,6 +216,7 @@ impl RelaySigner {
         // Before provisioning, which may reach the upstream: a wait that cannot
         // fit the attempt budget is a configuration error, and should say so
         // without a network round trip first.
+        let leaf_validity = leaf_validity(cfg)?;
         let dns01_propagation = if cfg.challenge_strategy == "dns01" {
             propagation::Propagation::from_config(&cfg.dns01.propagation, poll.timeout)?
         } else {
@@ -273,6 +277,7 @@ impl RelaySigner {
             dns01_propagation,
             dns01_alias,
             poll,
+            leaf_validity,
             notifiers: parts.notifiers.clone(),
             audit: Arc::new(
                 acme_proxy_jobs::auditor::Auditor::offline(parts.database.clone())
@@ -375,12 +380,14 @@ impl SignerBackend for RelaySigner {
         identifiers: &[Identifier],
         request: OrderRequest,
     ) -> Result<IssueOutcome, SignerError> {
-        // The upstream CA decides validity, and RFC 8555 §7.4 lets it: relaying
-        // the window would be honest only if the upstream honoured it, which
-        // this proxy cannot promise on its behalf. The profile is relayed: it
-        // is how a client asks the upstream for a lifetime, and `newOrder`
-        // already checked it against what the upstream advertises (or forced
-        // `signer.relay.profile`).
+        // A client's window is not relayed as such: RFC 8555 §7.4 lets the
+        // upstream ignore it, and an upstream that refuses the field (Let's
+        // Encrypt) would refuse every order a client sent one with. The
+        // profile is relayed: it is one way a client asks the upstream for a
+        // lifetime, and `newOrder` already checked it against what the
+        // upstream advertises (or forced `signer.relay.profile`). The other
+        // way is the operator's: `signer.relay.leaf_validity` puts a
+        // `notAfter` on every upstream order, shortened by a client's own.
         let inner = self.0.clone();
 
         // An order already relayed: the enqueue below is what may have failed
@@ -406,6 +413,14 @@ impl SignerBackend for RelaySigner {
         });
         if let Some(profile) = &request.profile {
             payload["profile"] = json!(profile);
+        }
+        if let Some(leaf_validity) = inner.leaf_validity {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            payload["notAfter"] = json!(acme_proxy_core::datetime::rfc3339(upstream_not_after(
+                now,
+                leaf_validity,
+                request.not_after
+            )));
         }
 
         let response = inner
@@ -537,6 +552,35 @@ pub struct RelayInfo {
 /// upstream to judge. Only a process that holds no relay backend ever waits —
 /// the worker's backend discovered the directory at startup.
 const PROFILE_DISCOVERY_BUDGET: Duration = Duration::from_secs(5);
+
+/// `signer.relay.leaf_validity`, or `None` when it is zero.
+///
+/// Bounded like `signer.local_ca.leaf_validity`, and refused at startup
+/// rather than by the upstream on every order: below an hour is a mistake
+/// (a certificate expired before a client could install it), and the ceiling
+/// keeps `now` plus it a representable time.
+fn leaf_validity(cfg: &RelayConfig) -> anyhow::Result<Option<Duration>> {
+    let leaf_validity = cfg.leaf_validity;
+    if leaf_validity == ConfigDuration::ZERO {
+        return Ok(None);
+    }
+    crate::local_ca::check_leaf_validity("signer.relay.leaf_validity", leaf_validity)?;
+    Ok(Some(leaf_validity.as_std()))
+}
+
+/// The `notAfter` an upstream order asks for, in epoch seconds: `now` plus
+/// `leaf_validity`, or the client's own `notAfter` when that is earlier and
+/// still ahead. A client can shorten a certificate, never extend it — the rule
+/// `local_ca` holds a window to — and one already past is discarded rather
+/// than sent for the upstream to refuse.
+fn upstream_not_after(now: i64, leaf_validity: Duration, requested: Option<i64>) -> i64 {
+    // Bounded by `check_leaf_validity`, so neither conversion nor the
+    // addition can overflow.
+    let cap = now + i64::try_from(leaf_validity.as_secs()).unwrap_or(i64::MAX - now);
+    requested
+        .filter(|wanted| *wanted > now && *wanted < cap)
+        .unwrap_or(cap)
+}
 
 /// `signer.relay.profile`, or `None` when it is empty.
 fn forced_profile(cfg: &RelayConfig) -> Option<String> {

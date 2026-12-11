@@ -107,6 +107,9 @@ pub struct Script {
     /// `meta.profiles` lists, as `(name, description)`. Empty lists none, as
     /// an upstream predating the draft does.
     pub profiles: Vec<(&'static str, &'static str)>,
+    /// Refuse a `newOrder` carrying `notBefore` or `notAfter` with
+    /// `malformed`, as Let's Encrypt does.
+    pub reject_validity_window: bool,
 }
 
 /// A running fake upstream. Dropping it stops the accept loop.
@@ -150,9 +153,9 @@ struct Counters {
     /// The decoded `newAccount` payload of the last EAB-carrying request, so a
     /// test can assert on the binding that was actually sent.
     last_eab_payload: std::sync::Mutex<Option<String>>,
-    /// The `profile` member of the last `newOrder`, `None` when it carried
-    /// none — what the relay actually asked the upstream for.
-    last_order_profile: std::sync::Mutex<Option<String>>,
+    /// The decoded payload of the last `newOrder` — what the relay actually
+    /// asked the upstream for.
+    last_new_order: std::sync::Mutex<Option<Value>>,
 }
 
 impl Upstream {
@@ -211,11 +214,33 @@ impl Upstream {
         self.counters.last_eab_payload.lock().unwrap().clone()
     }
 
-    /// The URL a `relay` backend under test is configured with.
+    /// The `profile` member of the last `newOrder`, `None` when it carried
+    /// none.
     pub fn last_order_profile(&self) -> Option<String> {
-        self.counters.last_order_profile.lock().unwrap().clone()
+        self.last_new_order_member("profile")
     }
 
+    /// The `notAfter` member of the last `newOrder`, `None` when it carried
+    /// none.
+    pub fn last_order_not_after(&self) -> Option<String> {
+        self.last_new_order_member("notAfter")
+    }
+
+    /// Whether the last `newOrder` carried a `notBefore` member.
+    pub fn last_order_has_not_before(&self) -> bool {
+        self.last_new_order_member("notBefore").is_some()
+    }
+
+    fn last_new_order_member(&self, member: &str) -> Option<String> {
+        self.counters
+            .last_new_order
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|payload| payload[member].as_str().map(str::to_string))
+    }
+
+    /// The URL a `relay` backend under test is configured with.
     pub fn directory_url(&self) -> String {
         format!("{}/directory", self.base)
     }
@@ -465,9 +490,20 @@ async fn route(
         }
         "/newOrder" => {
             counters.orders_opened.fetch_add(1, Ordering::SeqCst);
-            *counters.last_order_profile.lock().unwrap() = decoded_payload(body)
-                .and_then(|payload| serde_json::from_str::<Value>(&payload).ok())
-                .and_then(|payload| payload["profile"].as_str().map(str::to_string));
+            let payload = decoded_payload(body)
+                .and_then(|payload| serde_json::from_str::<Value>(&payload).ok());
+            let windowed = payload.as_ref().is_some_and(|payload| {
+                payload.get("notBefore").is_some() || payload.get("notAfter").is_some()
+            });
+            *counters.last_new_order.lock().unwrap() = payload;
+            if script.reject_validity_window && windowed {
+                return problem(
+                    400,
+                    "urn:ietf:params:acme:error:malformed",
+                    "NotBefore and NotAfter are not supported",
+                    counters,
+                );
+            }
             let location = (!script.omit_location).then(|| format!("{base}/order/1"));
             json_response(
                 201,

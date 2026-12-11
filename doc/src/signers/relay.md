@@ -82,6 +82,32 @@ start if the upstream does not advertise it, rather than relaying orders the
 upstream would refuse, or — predating profiles — silently issue as something
 else.
 
+## Short-lived certificates
+
+A forced short-lived `profile` (above) is the way when the upstream offers one.
+An upstream that sets the lifetime from the order instead takes
+`leaf_validity`: every upstream order then asks for a `notAfter` that far
+ahead, whatever the clients behind this proxy ask for. This is how Google Trust
+Services (`pki.goog`) issues short-lived certificates. Its profiles do not set
+a lifetime, and it requires an [external account binding](#signerrelayeab):
+
+```toml
+[signer.relay]
+directory_url = "https://dv.acme-v02.api.pki.goog/directory"
+leaf_validity = "7d"
+
+[signer.relay.eab]
+kid = "..."
+hmac_key = "..."
+```
+
+A client's own `notAfter` is sent instead when it is earlier, so a client can
+shorten a certificate but never extend it. `notBefore` is never sent. Google
+Trust Services accepts 1 to 90 days. Let's Encrypt refuses every order that
+carries a `notAfter`, so leave `leaf_validity` unset there and force its
+`shortlived` profile instead. An upstream's refusal reaches the client on its
+finalize request.
+
 ## Challenge strategies
 
 The strategy names the *one* challenge type the proxy answers upstream. A CA
@@ -310,6 +336,14 @@ marked invalid.
 The [ACME profile](#acme-profiles) every upstream order asks for, whatever a
 client named. Empty relays the upstream's profiles. Must be one the upstream
 advertises, or the worker refuses to start.
+
+**`leaf_validity`** (`Duration`) — *Default: `"0s"` | Env: `ACME_PROXY_SIGNER__RELAY__LEAF_VALIDITY`*
+
+The lifetime every upstream order asks for, sent as its `notAfter`, shortened
+by a client's earlier one — see [Short-lived
+certificates](#short-lived-certificates). `"0s"` sends none and leaves the
+lifetime to the upstream. Otherwise it must be between `"1h"` and a century, or
+the worker refuses to start.
 
 ### `[signer.relay.dns01]`
 

@@ -608,6 +608,13 @@ poll_timeout = "5m"                 # ACME_PROXY_SIGNER__RELAY__POLL_TIMEOUT
 # the upstream's directory advertises, or the worker refuses to start. Empty
 # relays the upstream's own profiles to clients and passes each choice through.
 profile = ""                        # ACME_PROXY_SIGNER__RELAY__PROFILE
+# The lifetime every upstream order asks for, as its notAfter (now plus this),
+# shortened by a client's earlier notAfter. How an upstream with no
+# short-lived profile issues one: Google Trust Services takes "1d" to "90d".
+# Let's Encrypt refuses an order carrying notAfter, so leave this "0s" there
+# and set profile = "shortlived" instead. "0s" sends none; otherwise "1h" at
+# the least.
+leaf_validity = "0s"                # ACME_PROXY_SIGNER__RELAY__LEAF_VALIDITY
 
 [signer.relay.eab]
 # This proxy's own upstream External Account Binding credential (RFC 8555

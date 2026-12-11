@@ -15,6 +15,8 @@
 //! - [`dns01_strategy`] / [`http01_strategy`] — the two answering strategies
 //! - [`multi_endpoint`] — several relay endpoints, and the one handler over them
 //! - [`renewal`] — RFC 9773 windows, and the `UpstreamError` mapping
+//! - [`profiles`] / [`lifetime`] — what an upstream order asks for: an ACME
+//!   profile, a `notAfter`
 //!
 //! Since the relay became a [`acme_proxy_jobs::jobs`] handler, `issue` **enqueues** rather
 //! than spawning, so a test that expects an order to settle must have a runner
@@ -26,6 +28,7 @@ mod dns01_strategy;
 mod eab;
 mod http01_strategy;
 mod lifecycle;
+mod lifetime;
 mod multi_endpoint;
 mod profiles;
 mod renewal;

@@ -135,6 +135,11 @@ migrated configuration before restarting.
   any duration from `"1h"`, so `leaf_validity = "160h"` issues only 160-hour
   certificates whatever a client asks for — a client's `notAfter` can still only
   shorten one.
+- **Short-lived certificates through a relay to Google Trust Services** (#54):
+  `signer.relay.leaf_validity = "7d"` puts a `notAfter` seven days ahead on
+  every upstream order, shortened by a client's earlier one. Use this for an
+  upstream that sets the lifetime from the order rather than from a profile,
+  such as `pki.goog`. Off by default, since Let's Encrypt refuses the field.
 - **ACME profiles** (draft-ietf-acme-profiles, #54). The directory lists the
   profiles an endpoint's signer offers in `meta.profiles`, `newOrder` takes a
   `profile` (an unknown one is refused with `invalidProfile`), and the order

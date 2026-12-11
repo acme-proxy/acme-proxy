@@ -618,7 +618,8 @@ mod tests {
     }
 
     /// A local CA's ACME profiles are an operator-named table, so they can be
-    /// written entirely from the environment, nested under the profile's name.
+    /// written entirely from the environment, nested under the profile's name;
+    /// a relay's forced profile and lifetime ride along.
     #[test]
     fn local_ca_profiles_load_from_the_environment() {
         let file = TempConfig::new("");
@@ -635,6 +636,7 @@ mod tests {
             ),
             ("ACME_PROXY_SIGNER__LOCAL_CA__DEFAULT_PROFILE", "shortlived"),
             ("ACME_PROXY_SIGNER__RELAY__PROFILE", "tlsserver"),
+            ("ACME_PROXY_SIGNER__RELAY__LEAF_VALIDITY", "7d"),
         ]);
         let config = Config::load().unwrap();
         let local_ca = &config.signer.local_ca;
@@ -643,6 +645,10 @@ mod tests {
         assert_eq!(profile.leaf_validity, ConfigDuration::from_hours(160));
         assert_eq!(profile.description, "160-hour certificates");
         assert_eq!(config.signer.relay.profile, "tlsserver");
+        assert_eq!(
+            config.signer.relay.leaf_validity,
+            ConfigDuration::from_days(7)
+        );
     }
 
     /// A bare number has no unit, from the environment too, where
@@ -2071,9 +2077,7 @@ mod tests {
     #[test]
     fn a_symlinked_drop_in_is_read_and_a_dangling_one_refused() {
         let files = DropIns::new(None, &[]);
-        let target = files
-            .dir
-            .write("elsewhere.toml", "[nonce]\nttl = \"9s\"\n");
+        let target = files.dir.write("elsewhere.toml", "[nonce]\nttl = \"9s\"\n");
         std::os::unix::fs::symlink(&target, files.drop_in_dir().join("link.toml")).unwrap();
         assert_eq!(files.load(&[]).unwrap().nonce.ttl.as_secs(), 9);
 
