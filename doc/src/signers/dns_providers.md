@@ -40,7 +40,9 @@ it went:
 - **Then tell us**, on the
   [issue tracker](https://github.com/acme-proxy/acme-proxy/issues): it worked
   (that alone is worth an issue — it moves the provider to tested), or the
-  error, the `signer_relay_dns_01_*` log lines at `debug`, and your
+  error: the `upstream_relay_failed` and `job_run_retried` lines that carry
+  it, the `signer_relay_dns_01_*` lines (run with
+  `RUST_LOG=acme_proxy=debug` to see them all), and your
   `[signer.relay.dns01.<provider>]` section with its secrets removed.
 
 ## What every provider does
@@ -77,8 +79,9 @@ delay = "30s"   # 120s or more for Linode
 ```
 
 A secret read from a file is read when the signer is built. Changing the file
-alone does not reach a running server: restart it, or change any key of the
-endpoint's `[signer]` and send `SIGHUP`.
+alone does not reach a running server: restart it. (Changing any key of the
+endpoint's `[signer]` and sending `SIGHUP` rebuilds the signer and re-reads
+the file too, but a restart is the plain way.)
 
 ## `rfc2136`
 
@@ -88,7 +91,9 @@ A dynamic DNS update (RFC 2136) signed with a TSIG key, sent to any
 authoritative server that implements it: BIND, PowerDNS, Knot, CoreDNS with
 its `update` plugin. The default provider, and the one tied to no vendor.
 
-All default to `""` and are required once the provider is selected.
+`server`, `zone`, `tsig_key_name` and a secret (`tsig_key_secret` or
+`tsig_key_secret_file`) default to `""` and are required once the provider is
+selected; `tsig_algorithm` is optional.
 
 **`server`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER`*
 `host:port` of the nameserver accepting the dynamic update, e.g. `10.0.0.53:53`.
@@ -173,6 +178,26 @@ printf 'server %s\n%s\nsend\n' "$1" "$change" | nsupdate -k /etc/acme-proxy/dns0
 For another host, swap the last line for its CLI or API, keeping the two
 rules: add beside what is there, remove only this value.
 
+What else the script can count on, and must cope with:
+
+- **It is executed directly**, not through a shell: it needs its executable bit
+  and a shebang, and it runs as the server's user. `PATH` is
+  `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`.
+- **Runs may overlap.** Two orders, or two worker instances, can publish at the
+  same name at once. A script that reads a record set, changes it and writes it
+  back must lock, or one run's value is lost.
+- **A run past `timeout` is killed** and fails the attempt like a non-zero
+  exit; the relay job is retried up to `jobs.max_attempts`. Every run counts
+  against `signer.relay.poll_timeout`, the budget of the whole attempt: an
+  order for *n* names runs the script up to 2 × *n* times.
+- **A failed `delete` is a warning**
+  (`signer_relay_dns_01_cleanup_failed`), not a failed order: the value stays
+  at the name until removed by hand.
+- **Only the first line** of its output is quoted in an error. More than
+  1 MiB on stdout or stderr fails the run.
+- A key file it reads, like `/etc/acme-proxy/dns01.key` above, should be owned
+  by the server's user and mode `0600`.
+
 ### `[signer.relay.dns01.script]`
 
 **`script_path`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__SCRIPT_PATH`*
@@ -181,7 +206,9 @@ The executable to run. Required when the provider is `script`.
 
 **`args`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__ARGS`*
 
-Arguments passed before anything else, e.g. `["--zone", "example.com"]`.
+The script's arguments, e.g. `["--zone", "example.com"]`; the record travels
+on stdin and in the environment, never in argv. In the environment variable,
+separate them with commas.
 
 **`timeout`** (`Duration`) — *Default: `"30s"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT`*
 
@@ -274,7 +301,10 @@ Google Cloud DNS, as a service account. Create the account, grant it
 `roles/dns.editor` — which can change records but not create, delete or share
 zones — on the managed zone itself rather than the project, and download a
 JSON key for it. Cloud DNS grants roles per zone, so the account then reaches
-that zone alone.
+that zone alone. For a custom role instead: the server calls exactly three
+methods — `resourceRecordSets.list`, `changes.create` and `changes.get` — so
+grant what Google's access-control page lists for those, record-set
+create and delete included.
 
 The key file is read and its key checked at startup; nothing is contacted until
 a record is first published. Its `token_uri` is ignored: tokens always come

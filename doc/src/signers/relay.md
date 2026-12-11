@@ -368,7 +368,8 @@ published as `_acme-challenge.<alias>` — see [DNS alias mode](#dns-alias-mode)
 Empty publishes at each domain's own `_acme-challenge` name. The alias must lie
 inside the provider's `zone`; one outside it, a wildcard, or a value that
 already starts with `_acme-challenge.` is a **startup error**. The `script`
-provider has no zone, so its alias is not checked.
+provider has no zone, so its alias is not checked against one; a wildcard or a
+leading `_acme-challenge.` is still refused.
 
 ### `[signer.relay.dns01.propagation]`
 
