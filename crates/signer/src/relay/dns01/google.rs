@@ -764,6 +764,38 @@ mod tests {
         assert!(!format!("{updater:?}").contains(ACCESS_TOKEN));
     }
 
+    /// Callers needing a token at once share one exchange: the cache's lock
+    /// is held across it. A second exchange finds no route and fails a call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_callers_share_one_exchange() {
+        let dir = TempDir::new("google-token-race");
+        let zone = "/dns/v1/projects/my-project/managedZones/example-com";
+        let rrsets_route = format!("GET {zone}/rrsets");
+        let changes_route = format!("POST {zone}/changes");
+        let stub = Stub::start_routed(vec![
+            ("POST /token".to_string(), token()),
+            (rrsets_route.clone(), no_rrsets()),
+            (rrsets_route, no_rrsets()),
+            (changes_route.clone(), change("1", "done")),
+            (changes_route, change("2", "done")),
+        ])
+        .await;
+        let updater = updater(&stub, &dir).await;
+        let (first, second) = tokio::join!(
+            updater.upsert_txt(NAME, "one"),
+            updater.upsert_txt("_acme-challenge.www.example.com.", "two"),
+        );
+        first.unwrap();
+        second.unwrap();
+        stub.assert_spent();
+        let exchanges = stub
+            .targets()
+            .iter()
+            .filter(|t| *t == "POST /token")
+            .count();
+        assert_eq!(exchanges, 1);
+    }
+
     #[tokio::test]
     async fn an_expired_token_is_replaced() {
         let dir = TempDir::new("google-token-expiry");
@@ -1035,15 +1067,20 @@ mod tests {
             assert!(error.contains(expected), "{error}");
         }
 
-        let mut script = vec![token(), no_rrsets(), change("1", "pending")];
-        script.extend((0..50).map(|_| change("1", "pending")));
-        let stub = Stub::start(script).await;
+        // A zero budget: polled exactly once, then given up — no clock to race.
+        let stub = Stub::start(vec![
+            token(),
+            no_rrsets(),
+            change("1", "pending"),
+            change("1", "pending"),
+        ])
+        .await;
         let mut updater = updater(&stub, &dir).await;
-        updater.settle.timeout = Duration::from_millis(20);
-        updater.settle.interval = Duration::from_millis(5);
+        updater.settle.timeout = Duration::ZERO;
         updater.upsert_txt(NAME, "digest").await.unwrap();
         let error = updater.await_applied(NAME, "digest").await.unwrap_err();
         assert!(error.contains("still pending"), "{error}");
+        stub.assert_spent();
     }
 
     #[tokio::test]

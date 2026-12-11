@@ -7,7 +7,7 @@ use acme_proxy_store::status::OrderStatus;
 /// A `DnsUpdater` that records what it was asked to publish, so a test can
 /// assert on the record without a DNS server.
 #[derive(Default)]
-struct StubUpdater {
+struct RecordingUpdater {
     published: std::sync::Mutex<Vec<(String, String)>>,
     deleted: std::sync::Mutex<Vec<(String, String)>>,
     /// Every call, in order, as `upsert <name>`, `applied <name>` or
@@ -28,14 +28,14 @@ struct StubUpdater {
     hang_applied: bool,
 }
 
-impl StubUpdater {
+impl RecordingUpdater {
     fn events(&self) -> Vec<String> {
         self.events.lock().unwrap().clone()
     }
 }
 
 #[async_trait]
-impl dns01::DnsUpdater for StubUpdater {
+impl dns01::DnsUpdater for RecordingUpdater {
     fn provider(&self) -> &'static str {
         "stub"
     }
@@ -80,7 +80,7 @@ impl dns01::DnsUpdater for StubUpdater {
 
 /// Swaps the strategy on an already-built signer, so these tests do not
 /// need a live RFC 2136 server to exercise the orchestration around it.
-fn with_updater(signer: RelaySigner, updater: Arc<StubUpdater>) -> RelaySigner {
+fn with_updater(signer: RelaySigner, updater: Arc<RecordingUpdater>) -> RelaySigner {
     let inner = Arc::try_unwrap(signer.0).unwrap_or_else(|_| panic!("sole owner"));
     RelaySigner(Arc::new(Inner {
         strategy: ChallengeStrategy::Dns01(updater),
@@ -214,7 +214,7 @@ async fn dns01_publishes_triggers_and_cleans_up() {
     .await;
     let dir = TempDir::new("upstream");
     let db = database().await;
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let queue = test_queue(db.clone());
     let signer = with_updater(
         RelaySigner::from_config(
@@ -295,7 +295,7 @@ async fn dns01_publishes_at_the_alias_when_set() {
     .await;
     let dir = TempDir::new("upstream");
     let db = database().await;
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let queue = test_queue(db.clone());
     let signer = with_updater(
         RelaySigner::from_config(
@@ -388,7 +388,7 @@ async fn dns01_waits_the_configured_delay_before_triggering() {
     .await;
     let dir = TempDir::new("upstream");
     let db = database().await;
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let queue = test_queue(db.clone());
     let signer = with_propagation(
         with_updater(
@@ -470,7 +470,7 @@ async fn dns01_cleans_up_after_a_rejected_challenge() {
     .await;
     let dir = TempDir::new("upstream");
     let db = database().await;
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let queue = test_queue(db.clone());
     let signer = with_updater(
         RelaySigner::from_config(
@@ -520,7 +520,7 @@ async fn dns01_refuses_an_upstream_offering_only_http01() {
             &relay_parts(db.clone(), no_notifiers(), queue.clone()),
         )
         .unwrap(),
-        Arc::new(StubUpdater::default()),
+        Arc::new(RecordingUpdater::default()),
     );
     let _runner = TestRunner::start(queue, &signer);
     let order = ready_order(db.clone()).await;
@@ -560,9 +560,9 @@ async fn dns01_fails_when_the_record_cannot_be_published() {
             &relay_parts(db.clone(), no_notifiers(), queue.clone()),
         )
         .unwrap(),
-        Arc::new(StubUpdater {
+        Arc::new(RecordingUpdater {
             fail: true,
-            ..StubUpdater::default()
+            ..RecordingUpdater::default()
         }),
     );
     let _runner = TestRunner::start(queue, &signer);
@@ -607,7 +607,7 @@ async fn dns01_answers_past_a_challenge_type_carrying_no_token() {
     .await;
     let dir = TempDir::new("upstream");
     let db = database().await;
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let queue = test_queue(db.clone());
     let signer = with_updater(
         RelaySigner::from_config(
@@ -705,7 +705,7 @@ async fn dns01_publishes_every_name_before_triggering_any() {
     .await;
     let dir = TempDir::new("upstream");
     let db = database().await;
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let queue = test_queue(db.clone());
     let signer = with_propagation(
         with_updater(
@@ -772,9 +772,9 @@ async fn dns01_publishes_every_name_before_triggering_any() {
 /// records do not exist.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_publish_retracts_the_records_already_published() {
-    let updater = Arc::new(StubUpdater {
+    let updater = Arc::new(RecordingUpdater {
         fail_after: Some(1),
-        ..StubUpdater::default()
+        ..RecordingUpdater::default()
     });
     let upstream = run_order(
         Script {
@@ -816,9 +816,9 @@ async fn an_attempt_cut_off_by_its_lease_still_retracts_its_records() {
     let dir = TempDir::new("upstream");
     let db = database().await;
     let queue = test_queue(db.clone());
-    let updater = Arc::new(StubUpdater {
+    let updater = Arc::new(RecordingUpdater {
         hang_applied: true,
-        ..StubUpdater::default()
+        ..RecordingUpdater::default()
     });
     let signer = with_updater(
         RelaySigner::from_config(
@@ -870,7 +870,7 @@ async fn an_attempt_cut_off_by_its_lease_still_retracts_its_records() {
 /// is the order — and every record is still retracted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_name_stops_the_triggers_and_cleans_up_every_record() {
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let upstream = run_order(
         Script {
             fail_challenge: true,
@@ -896,7 +896,11 @@ async fn a_rejected_name_stops_the_triggers_and_cleans_up_every_record() {
 
 /// Runs one relayed order against `script` through `updater`, and waits for
 /// the local order to reach `expected`.
-async fn run_order(script: Script, updater: Arc<StubUpdater>, expected: OrderStatus) -> Upstream {
+async fn run_order(
+    script: Script,
+    updater: Arc<RecordingUpdater>,
+    expected: OrderStatus,
+) -> Upstream {
     let upstream = testsrv::start(Script {
         chain: real_chain().await,
         pose_challenge: true,
@@ -933,7 +937,7 @@ async fn run_order(script: Script, updater: Arc<StubUpdater>, expected: OrderSta
 /// triggered: only the name still pending is.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_authorization_already_valid_is_skipped() {
-    let updater = Arc::new(StubUpdater::default());
+    let updater = Arc::new(RecordingUpdater::default());
     let upstream = run_order(
         Script {
             extra_authorizations: 1,
@@ -959,9 +963,9 @@ async fn an_authorization_already_valid_is_skipped() {
 /// certificate was already proved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_cleanup_does_not_fail_the_order() {
-    let updater = Arc::new(StubUpdater {
+    let updater = Arc::new(RecordingUpdater {
         fail_delete: true,
-        ..StubUpdater::default()
+        ..RecordingUpdater::default()
     });
     run_order(Script::default(), updater.clone(), OrderStatus::Valid).await;
     assert!(
@@ -975,9 +979,9 @@ async fn a_failed_cleanup_does_not_fail_the_order() {
 /// upstream would look at a record that may not exist — and is retracted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_never_applied_triggers_nothing_and_is_retracted() {
-    let updater = Arc::new(StubUpdater {
+    let updater = Arc::new(RecordingUpdater {
         fail_applied: true,
-        ..StubUpdater::default()
+        ..RecordingUpdater::default()
     });
     let upstream = run_order(Script::default(), updater.clone(), OrderStatus::Invalid).await;
     assert_eq!(upstream.challenge_triggered(), 0);

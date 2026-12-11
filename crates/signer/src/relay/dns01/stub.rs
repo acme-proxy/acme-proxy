@@ -145,22 +145,47 @@ impl Drop for Stub {
 
 impl Stub {
     pub(crate) async fn start(script: Vec<Canned>) -> Self {
-        let scripted = script.len();
+        let mut script = script.into_iter();
+        Self::serve(script.len(), move |_| script.next()).await
+    }
+
+    /// Answers by request rather than by turn: each request takes the first
+    /// unused route whose `"METHOD /path"` prefix its target starts with. For
+    /// callers running concurrently, whose requests arrive in no set order.
+    pub(crate) async fn start_routed(routes: Vec<(String, Canned)>) -> Self {
+        let mut routes: Vec<Option<(String, Canned)>> = routes.into_iter().map(Some).collect();
+        Self::serve(routes.len(), move |seen: &Seen| {
+            let target = seen.target();
+            routes
+                .iter_mut()
+                .find(|route| {
+                    route
+                        .as_ref()
+                        .is_some_and(|(prefix, _)| target.starts_with(prefix))
+                })
+                .and_then(Option::take)
+                .map(|(_, canned)| canned)
+        })
+        .await
+    }
+
+    async fn serve(
+        scripted: usize,
+        mut answer: impl FnMut(&Seen) -> Option<Canned> + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let shared = seen.clone();
         let task = tokio::spawn(async move {
-            let mut script = script.into_iter();
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
                 let request = read_request(&mut stream).await;
-                shared.lock().unwrap().push(request);
-                let canned = script
-                    .next()
+                let canned = answer(&request)
                     .unwrap_or_else(|| text(599, "text/plain", "unscripted request"));
+                shared.lock().unwrap().push(request);
                 let _ = stream.write_all(render(&canned).as_bytes()).await;
                 let _ = stream.shutdown().await;
             }

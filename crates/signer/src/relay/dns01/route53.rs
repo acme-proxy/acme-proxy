@@ -1073,15 +1073,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_that_never_applies_runs_out_of_time() {
-        let mut script = vec![empty_listing(), accepted("C1")];
-        script.extend((0..50).map(|_| change_status("PENDING")));
-        let stub = Stub::start(script).await;
+        // A zero budget: polled exactly once, then given up — no clock to race.
+        let stub = Stub::start(vec![
+            empty_listing(),
+            accepted("C1"),
+            change_status("PENDING"),
+        ])
+        .await;
         let mut updater = updater(&stub);
-        updater.settle.timeout = Duration::from_millis(20);
-        updater.settle.interval = Duration::from_millis(5);
+        updater.settle.timeout = Duration::ZERO;
         updater.upsert_txt(NAME, "digest").await.unwrap();
         let error = updater.await_applied(NAME, "digest").await.unwrap_err();
         assert!(error.contains("still PENDING"), "{error}");
+        stub.assert_spent();
     }
 
     #[tokio::test]
