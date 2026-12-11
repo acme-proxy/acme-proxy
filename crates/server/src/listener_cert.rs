@@ -24,15 +24,20 @@
 //!
 //! **What "due" means.** The certificate on disk must be one this endpoint
 //! issued: an order at the endpoint with its serial, so a self-signed or
-//! operator-supplied certificate is replaced. It must name exactly the
-//! configured identifiers and be unrevoked, and it must be before the
+//! operator-supplied certificate is replaced. That order must have asked for
+//! exactly the configured identifiers (what was ordered, not the leaf's SANs,
+//! which a signer may widen), the certificate must be unrevoked, and it must
+//! be before the
 //! renewal window ARI would suggest for it: the last third of its lifetime,
 //! the same `calculate_suggested_window` clients are told.
 //!
 //! The manager keeps no state that matters across a restart. Everything it
 //! decides is re-derived from the two files, `<key_path>.next` and the
 //! database. A crash between writing the certificate and renaming the key is
-//! finished on the next pass, which sees a certificate for the pending key.
+//! finished by the next TLS build (`acme_proxy_net::tls` renames a pending key
+//! its certificate certifies before loading the pair, so the restart does not
+//! refuse it), and by the next pass, which sees a certificate for the pending
+//! key.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,6 +64,9 @@ use acme_proxy_store::status::OrderStatus;
 /// `local_ca` order within a poll of the queue; a relay's takes as long as its
 /// upstream does, so this is a pace, not a deadline.
 const IN_FLIGHT_POLL: Duration = Duration::from_secs(2);
+
+/// The shortest `check_interval` accepted.
+const MIN_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Which listener a certificate is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,9 +122,7 @@ impl Managed {
     /// Where the key being certified waits for its certificate.
     #[must_use]
     pub fn pending_key_path(&self) -> PathBuf {
-        let mut path = self.key_path.clone().into_os_string();
-        path.push(".next");
-        PathBuf::from(path)
+        tls::pending_key_path(&self.key_path)
     }
 }
 
@@ -177,6 +183,15 @@ pub fn managed(config: &Config, listener: Listener) -> anyhow::Result<Option<Man
     {
         anyhow::bail!("{section}.identifiers names the IP address {ip}: only DNS names are issued");
     }
+    // Also the pace of a retry after a refused order, so a zero would spin on
+    // the files and the database and place an order every couple of seconds.
+    if acme.check_interval.as_std() < MIN_CHECK_INTERVAL {
+        anyhow::bail!(
+            "{section}.check_interval is {:?}: it must be at least {}s",
+            acme.check_interval,
+            MIN_CHECK_INTERVAL.as_secs()
+        );
+    }
     Ok(Some(Managed {
         listener,
         cert_path: PathBuf::from(cert_path),
@@ -206,19 +221,39 @@ fn base_url_host(base_url: &str) -> anyhow::Result<String> {
 ///
 /// # Errors
 ///
-/// What [`managed`] refuses, and an endpoint that is not mounted.
+/// What [`managed`] refuses, an endpoint that is not mounted, and both
+/// listeners managing the same file.
 pub fn check_config(config: &Config, resolved: &[EndpointConfig]) -> anyhow::Result<()> {
+    let mut all = Vec::new();
     for listener in [Listener::Acme, Listener::Admin] {
-        if let Some(managed) = managed(config, listener)?
-            && !resolved
+        if let Some(managed) = managed(config, listener)? {
+            if !resolved
                 .iter()
                 .any(|endpoint| endpoint.name == managed.endpoint)
-        {
-            anyhow::bail!(
-                "{}.endpoint names `{}`, which is not a mounted endpoint",
-                listener.section(),
-                managed.endpoint
-            );
+            {
+                anyhow::bail!(
+                    "{}.endpoint names `{}`, which is not a mounted endpoint",
+                    listener.section(),
+                    managed.endpoint
+                );
+            }
+            all.push(managed);
+        }
+    }
+    // Two managers over one file would share one pending key and replace each
+    // other's certificate for ever, each seeing the other's names as wrong.
+    if let [acme, admin] = all.as_slice() {
+        for (what, a, b) in [
+            ("cert_path", &acme.cert_path, &admin.cert_path),
+            ("key_path", &acme.key_path, &admin.key_path),
+        ] {
+            if a == b {
+                anyhow::bail!(
+                    "server.tls.{what} and admin.tls.{what} are both {}, and both listeners \
+                     renew it from an endpoint: give each its own file",
+                    a.display()
+                );
+            }
         }
     }
     Ok(())
@@ -271,10 +306,17 @@ pub fn decide(
     let Some(order) = order else {
         return Decision::Renew(Reason::NotIssuedHere);
     };
-    let mut served = current.names.clone();
-    served.sort();
-    served.dedup();
-    if served != names {
+    // What was asked for, not the leaf's SANs: a `custom` signer or an
+    // upstream CA may add a name, and comparing what it returned would order
+    // again on every pass, for ever.
+    let mut ordered: Vec<String> = order
+        .identifiers
+        .iter()
+        .map(|identifier| normalize_dns_name(&identifier.value))
+        .collect();
+    ordered.sort();
+    ordered.dedup();
+    if ordered != names {
         return Decision::Renew(Reason::IdentifiersChanged);
     }
     if order.revoked_at.is_some() {
@@ -406,7 +448,19 @@ impl Manager {
                 }
             }
         };
-        let pending_spki = tls::key_spki(&pending)?;
+        // A pending key that does not parse (a truncated write, a stray file)
+        // certifies nothing: it goes, and the next pass starts over.
+        let pending_spki = match tls::key_spki(&pending) {
+            Ok(spki) => spki,
+            Err(error) => {
+                std::fs::remove_file(&pending_path)
+                    .map_err(|error| anyhow::anyhow!("{}: {error}", pending_path.display()))?;
+                anyhow::bail!(
+                    "{} is not a key ({error}): removed, a new one is made on the next pass",
+                    pending_path.display()
+                );
+            }
+        };
 
         // The certificate already went in, and the key did not: a pass cut
         // short between the two writes.
@@ -425,11 +479,25 @@ impl Manager {
             current.as_ref().map(|current| current.spki.as_slice()),
         )
         .await?;
+        // Deactivated (by an operator, or by whoever holds the key over ACME):
+        // final, so the pending key goes and the next pass starts over with a
+        // new key, which `listener_account` gives a new account. Waiting would
+        // only let the certificate expire.
         if account.is_deactivated() {
-            anyhow::bail!(
-                "the account {} that renews this listener's certificate is deactivated",
-                account.id
+            std::fs::remove_file(&pending_path)
+                .map_err(|error| anyhow::anyhow!("{}: {error}", pending_path.display()))?;
+            warn!(
+                event = "tls_cert_renewal_failed",
+                outcome = "failure",
+                listener = self.listener.label(),
+                endpoint = %managed.endpoint,
+                error = %format!(
+                    "the account {} that renews this listener's certificate is deactivated: \
+                     starting over with a new key and a new account",
+                    account.id
+                ),
             );
+            return Ok(Duration::ZERO);
         }
 
         // The newest by id: UUID v7 is time-ordered to the millisecond, where
@@ -440,17 +508,24 @@ impl Manager {
             .max_by_key(|order| order.id);
         if let Some(order) = &latest {
             match order.status {
+                // Not one left over from long ago that has since expired or
+                // been revoked: that is ordered again, under the same key.
                 OrderStatus::Valid
-                    if order.cert_pubkey.as_deref() == Some(pending_spki.as_slice()) =>
+                    if order.cert_pubkey.as_deref() == Some(pending_spki.as_slice())
+                        && order.revoked_at.is_none()
+                        && order.cert_not_after.is_none_or(|not_after| not_after > now) =>
                 {
                     if let Some(chain) = &order.certificate {
                         self.install(managed, &pending_path, chain)?;
                         return Ok(Duration::ZERO);
                     }
                 }
-                OrderStatus::Pending | OrderStatus::Ready | OrderStatus::Processing
-                    if order.expires > now =>
-                {
+                // Its `signer_issue` job is live whatever `expires` says (a
+                // relay waits on its upstream), and ends it `valid` or
+                // `invalid`, cancelled by an operator included: ordering again
+                // now would issue twice.
+                OrderStatus::Processing => return Ok(IN_FLIGHT_POLL),
+                OrderStatus::Pending | OrderStatus::Ready if order.expires > now => {
                     return Ok(IN_FLIGHT_POLL);
                 }
                 OrderStatus::Invalid => {
@@ -671,6 +746,10 @@ pub(crate) mod tests {
 
         let no_host = config_with(|config| config.server.base_url = "not a url".into());
         assert!(managed(&no_host, Listener::Acme).is_err());
+
+        let hostless = config_with(|config| config.server.base_url = "data:text/plain,x".into());
+        let error = managed(&hostless, Listener::Acme).unwrap_err().to_string();
+        assert!(error.contains("has no host"), "{error}");
     }
 
     /// The panel's section counts only while the panel is on.
@@ -686,6 +765,57 @@ pub(crate) mod tests {
         let managed = managed(&config, Listener::Admin).unwrap().unwrap();
         assert_eq!(managed.names, vec!["panel.example.test"]);
         assert_eq!(managed.cert_path, PathBuf::from("admin.pem"));
+    }
+
+    /// `check_interval` also paces the retry of a refused order, so a zero
+    /// would place one every couple of seconds.
+    #[test]
+    fn a_check_interval_under_a_minute_is_refused() {
+        use acme_proxy_core::config::ConfigDuration;
+        for spelling in [0, 59_000, 500] {
+            let config = config_with(|config| {
+                config.server.tls.acme.check_interval = ConfigDuration::from_millis(spelling);
+            });
+            let error = managed(&config, Listener::Acme).unwrap_err().to_string();
+            assert!(
+                error.contains("server.tls.acme.check_interval") && error.contains("60s"),
+                "{spelling}: {error}"
+            );
+        }
+        let config = config_with(|config| {
+            config.server.tls.acme.check_interval = ConfigDuration::from_mins(1);
+        });
+        assert!(managed(&config, Listener::Acme).unwrap().is_some());
+    }
+
+    /// Both listeners renewing one file would replace each other's
+    /// certificate for ever.
+    #[test]
+    fn both_listeners_managing_one_file_is_refused() {
+        let mounted = [EndpointConfig {
+            name: "default".into(),
+            sections: Default::default(),
+        }];
+        let both = |edit: fn(&mut Config)| {
+            config_with(|config| {
+                config.admin.enabled = true;
+                config.admin.base_url = "https://panel.example.test".into();
+                config.admin.tls.enabled = true;
+                config.admin.tls.acme.endpoint = "default".into();
+                edit(config);
+            })
+        };
+        assert!(check_config(&both(|_| {}), &mounted).is_ok());
+
+        let shared_cert = both(|config| config.admin.tls.cert_path = "server.pem".into());
+        let error = check_config(&shared_cert, &mounted)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("server.tls.cert_path"), "{error}");
+
+        let shared_key = both(|config| config.admin.tls.key_path = "server.key".into());
+        let error = check_config(&shared_key, &mounted).unwrap_err().to_string();
+        assert!(error.contains("server.tls.key_path"), "{error}");
     }
 
     #[test]
@@ -708,8 +838,13 @@ pub(crate) mod tests {
         }
     }
 
+    fn issued_for(names: &[&str]) -> Order {
+        let identifiers = names.iter().map(|name| Identifier::dns(*name)).collect();
+        Order::new("default", uuid::Uuid::nil(), identifiers, 0, None, None)
+    }
+
     fn issued() -> Order {
-        Order::new("default", uuid::Uuid::nil(), Vec::new(), 0, None, None)
+        issued_for(&["a.example.test"])
     }
 
     #[test]
@@ -727,8 +862,8 @@ pub(crate) mod tests {
         assert_eq!(
             decide(
                 0,
-                Some(&served(&["b.example.test"], 0, 900)),
-                Some(&issued()),
+                Some(&fresh),
+                Some(&issued_for(&["b.example.test"])),
                 &names
             ),
             Decision::Renew(Reason::IdentifiersChanged)
@@ -747,6 +882,25 @@ pub(crate) mod tests {
         assert_eq!(
             decide(600, Some(&fresh), Some(&issued()), &names),
             Decision::Renew(Reason::Due)
+        );
+    }
+
+    /// A signer that adds a name to the leaf (a `custom` script, an upstream
+    /// CA adding `www.`) does not make the certificate look wrong: what
+    /// counts is what was ordered, or the next pass would order again, and
+    /// the one after, for ever.
+    #[test]
+    fn a_name_the_signer_added_is_not_a_reason_to_renew() {
+        let names = vec!["a.example.test".to_string()];
+        let widened = served(&["a.example.test", "www.a.example.test"], 0, 900);
+        assert_eq!(
+            decide(
+                0,
+                Some(&widened),
+                Some(&issued_for(&["A.example.test."])),
+                &names
+            ),
+            Decision::Keep { until: 600 }
         );
     }
 
@@ -982,6 +1136,86 @@ pub(crate) mod tests {
         assert_ne!(fx.in_flight().await.id, refused.id);
     }
 
+    /// A `valid` order for the pending key that was revoked before it was
+    /// installed is not installed: it is ordered again, under the same key.
+    #[tokio::test]
+    async fn a_revoked_order_is_not_installed() {
+        let mut fx = fixture().await;
+        fx.pass().await;
+        fx.sign().await;
+        let mut signed = fx.in_flight().await;
+        signed.revoke(None, &fx.database).await.unwrap();
+
+        assert_eq!(fx.pass().await, IN_FLIGHT_POLL);
+        assert!(!fx.managed.cert_path.exists());
+        assert!(fx.managed.pending_key_path().exists());
+        assert_ne!(fx.in_flight().await.id, signed.id);
+    }
+
+    /// A `processing` order is waited on past its `expires`: its job is what
+    /// ends it, and ordering again meanwhile would issue twice.
+    #[tokio::test]
+    async fn a_processing_order_is_waited_on_past_its_expiry() {
+        let mut fx = fixture().await;
+        fx.pass().await;
+        let account_id = fx.in_flight().await.account_id;
+        let mut late = Order::create(
+            "default",
+            account_id,
+            vec![Identifier::dns("acme.example.test")],
+            now_secs() - 60,
+            None,
+            None,
+            &fx.database,
+        )
+        .await
+        .unwrap();
+        let mut tx = fx.database.transaction().await.unwrap();
+        Order::set_ready(late.id, tx.conn()).await.unwrap();
+        late.status = OrderStatus::Ready;
+        late.claim_for_finalize_on(tx.conn()).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(fx.in_flight().await.id, late.id);
+
+        assert_eq!(fx.pass().await, IN_FLIGHT_POLL);
+        assert_eq!(fx.in_flight().await.id, late.id);
+    }
+
+    /// A pending key that does not parse is removed and replaced, rather
+    /// than failing every pass until someone deletes it by hand.
+    #[tokio::test]
+    async fn a_pending_key_that_does_not_parse_is_replaced() {
+        let mut fx = fixture().await;
+        std::fs::write(fx.managed.pending_key_path(), "truncated\n").unwrap();
+
+        assert_eq!(fx.pass().await, Duration::from_secs(60));
+        assert!(!fx.managed.pending_key_path().exists());
+        assert_eq!(fx.events.count("tls_cert_renewal_failed"), 1);
+
+        assert_eq!(fx.pass().await, IN_FLIGHT_POLL);
+        assert!(
+            tls::key_spki(&std::fs::read_to_string(fx.managed.pending_key_path()).unwrap()).is_ok()
+        );
+    }
+
+    /// The files themselves failing: a pending key that cannot be read, and
+    /// a key that cannot be moved into place. Both are reported and paced, and
+    /// the pending key is kept for the next pass.
+    #[tokio::test]
+    async fn a_pass_whose_files_fail_is_reported_and_paced() {
+        let mut fx = fixture().await;
+        std::fs::create_dir(fx.managed.pending_key_path()).unwrap();
+        assert_eq!(fx.pass().await, Duration::from_secs(60));
+        std::fs::remove_dir(fx.managed.pending_key_path()).unwrap();
+
+        fx.pass().await;
+        fx.sign().await;
+        std::fs::create_dir_all(fx.managed.key_path.join("occupied")).unwrap();
+        assert_eq!(fx.pass().await, Duration::from_secs(60));
+        assert!(fx.managed.pending_key_path().exists());
+        assert_eq!(fx.events.count("tls_cert_renewal_failed"), 2);
+    }
+
     /// An operator-supplied or self-signed certificate is not one the
     /// endpoint issued, so it is replaced.
     #[tokio::test]
@@ -999,27 +1233,65 @@ pub(crate) mod tests {
         assert!(fx.managed.pending_key_path().exists());
     }
 
-    /// Failures are paced, not spun on: an endpoint gone, an account
-    /// deactivated.
+    /// A failure is paced, not spun on: the endpoint gone.
     #[tokio::test]
     async fn a_pass_that_cannot_proceed_waits() {
         let mut fx = fixture().await;
-        let endpoints = std::mem::take(&mut fx.endpoints);
+        fx.endpoints.clear();
         assert_eq!(fx.pass().await, Duration::from_secs(60));
-        fx.endpoints = endpoints;
+        assert_eq!(fx.events.count("tls_cert_renewal_failed"), 1);
+    }
 
-        fx.pass().await;
+    async fn deactivate(fx: &Fixture, account_id: uuid::Uuid) {
         let mut account = acme_proxy_store::account::Account::find_by_id(
             "default",
-            &fx.in_flight().await.account_id.to_string(),
+            &account_id.to_string(),
             &fx.database,
         )
         .await
         .unwrap()
         .unwrap();
         account.deactivate(&fx.database).await.unwrap();
-        assert_eq!(fx.pass().await, Duration::from_secs(60));
-        assert_eq!(fx.events.count("tls_cert_renewal_failed"), 2);
+    }
+
+    /// A deactivated account is final, so waiting on it would only let the
+    /// certificate expire: its pending key is dropped and the next pass
+    /// orders under a new key and a new account.
+    #[tokio::test]
+    async fn a_deactivated_account_is_replaced_with_a_new_one() {
+        let mut fx = fixture().await;
+        fx.pass().await;
+        let deactivated = fx.in_flight().await.account_id;
+        deactivate(&fx, deactivated).await;
+
+        assert_eq!(fx.pass().await, Duration::ZERO);
+        assert!(!fx.managed.pending_key_path().exists());
+        assert_eq!(fx.events.count("tls_cert_renewal_failed"), 1);
+
+        assert_eq!(fx.pass().await, IN_FLIGHT_POLL);
+        assert_ne!(fx.in_flight().await.account_id, deactivated);
+    }
+
+    /// The account holding the served certificate's key, deactivated while
+    /// nothing is in flight: a renewal is not rolled onto it.
+    #[tokio::test]
+    async fn a_renewal_does_not_roll_a_deactivated_account() {
+        let mut fx = fixture().await;
+        fx.pass().await;
+        fx.sign().await;
+        fx.pass().await;
+        let served = tls::served_certificate(&fx.managed.cert_path)
+            .unwrap()
+            .unwrap();
+        let mut order = Order::find_by_cert_serial("default", &served.serial, &fx.database)
+            .await
+            .unwrap()
+            .unwrap();
+        deactivate(&fx, order.account_id).await;
+        order.revoke(None, &fx.database).await.unwrap();
+
+        assert_eq!(fx.pass().await, IN_FLIGHT_POLL);
+        assert_ne!(fx.in_flight().await.account_id, order.account_id);
     }
 
     /// `run` stops on shutdown, and sleeps for ever while nothing is managed.

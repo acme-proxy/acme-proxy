@@ -34,7 +34,7 @@
 //!    a `tls-alpn-01` *responder* certificate is exactly what cannot be served
 //!    this way (see `AcceptAnyServerCert` in [`crate::challenge::tls_alpn_01`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,6 +161,7 @@ fn acceptor_from(
 ) -> anyhow::Result<TlsAcceptor> {
     let cert_path = Path::new(&cfg.cert_path);
     let key_path = Path::new(&cfg.key_path);
+    recover_pending_key(cert_path, key_path, listener)?;
 
     if cert_path.exists() && key_path.exists() {
         pemfile::warn_if_key_is_readable("tls_key_permissive", key_path);
@@ -243,6 +244,50 @@ fn generate_self_signed(base_url: &str) -> anyhow::Result<(String, String)> {
 
     let certificate = params.self_signed(&key_pair)?;
     Ok((certificate.pem(), key_pair.serialize_pem()))
+}
+
+/// Where a listener key being certified waits for its certificate:
+/// `<key_path>.next`. See `acme_proxy_server::listener_cert`.
+#[must_use]
+pub fn pending_key_path(key_path: &Path) -> PathBuf {
+    let mut path = key_path.as_os_str().to_owned();
+    path.push(".next");
+    PathBuf::from(path)
+}
+
+/// Finishes a certificate install cut short between its two writes.
+///
+/// A managed listener certificate is installed as two steps: the chain over
+/// `cert_path`, then `<key_path>.next` renamed over `key_path`. A process
+/// killed between them leaves a certificate whose key is still the pending
+/// one, a pair `with_single_cert` refuses, so the next start would fail
+/// before the manager that finishes the rename ever ran. So every TLS build
+/// finishes it first: when the pending key is the one the certificate
+/// certifies, it is renamed over `key_path`.
+///
+/// Anything short of that proof (no pending key, no certificate, a file that
+/// does not parse, a key for another certificate) leaves both files alone:
+/// a pending key that does not match is an order still in flight.
+fn recover_pending_key(cert_path: &Path, key_path: &Path, listener: &str) -> anyhow::Result<()> {
+    let pending = pending_key_path(key_path);
+    let Ok(pem) = std::fs::read_to_string(&pending) else {
+        return Ok(());
+    };
+    let (Ok(Some(served)), Ok(spki)) = (served_certificate(cert_path), key_spki(&pem)) else {
+        return Ok(());
+    };
+    if served.spki != spki {
+        return Ok(());
+    }
+    std::fs::rename(&pending, key_path)
+        .map_err(|error| anyhow::anyhow!("{}: {error}", key_path.display()))?;
+    info!(
+        event = "tls_key_recovered",
+        outcome = "success",
+        listener = listener,
+        key_path = ?key_path,
+    );
+    Ok(())
 }
 
 /// A listener key for `[server.tls.acme]` / `[admin.tls.acme]`: ECDSA P-256,
@@ -660,6 +705,17 @@ mod tests {
         assert!(served.names.is_empty());
     }
 
+    /// A certificate with no SAN extension at all names nothing either.
+    #[test]
+    fn a_certificate_without_a_san_names_no_dns_name() {
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        assert!(inspect_leaf(cert.der()).unwrap().names.is_empty());
+    }
+
     #[test]
     fn a_base_url_without_a_host_is_a_startup_error() {
         let dir = TempDir::new("tls");
@@ -686,6 +742,49 @@ mod tests {
             error.contains("not a usable certificate/key pair"),
             "{error}"
         );
+    }
+
+    /// A process killed between writing a renewed certificate and renaming
+    /// its key: the next start finishes the rename instead of refusing the
+    /// pair.
+    #[test]
+    fn an_install_cut_short_is_finished_at_startup() {
+        let dir = TempDir::new("tls");
+        let cfg = tls_config(&dir, "https://localhost:3000");
+        let pending = pending_key_path(Path::new(&cfg.tls.key_path));
+
+        let (renewed_cert, renewed_key) = generate_self_signed("https://localhost").unwrap();
+        let (_, old_key) = generate_self_signed("https://localhost").unwrap();
+        fs::write(&cfg.tls.cert_path, &renewed_cert).unwrap();
+        fs::write(&cfg.tls.key_path, old_key).unwrap();
+        fs::write(&pending, &renewed_key).unwrap();
+
+        assert!(from_config(&cfg).unwrap().is_some());
+        assert_eq!(fs::read_to_string(&cfg.tls.key_path).unwrap(), renewed_key);
+        assert!(!pending.exists());
+    }
+
+    /// A pending key that the certificate does not certify is an order still
+    /// in flight: it is left where it is, and the pair on disk is what loads.
+    #[test]
+    fn a_pending_key_for_another_certificate_is_left_alone() {
+        let dir = TempDir::new("tls");
+        let cfg = tls_config(&dir, "https://localhost:3000");
+        let pending = pending_key_path(Path::new(&cfg.tls.key_path));
+
+        from_config(&cfg).unwrap();
+        let served_key = fs::read_to_string(&cfg.tls.key_path).unwrap();
+        let in_flight = generate_listener_key().unwrap();
+        fs::write(&pending, &in_flight).unwrap();
+
+        assert!(from_config(&cfg).unwrap().is_some());
+        assert_eq!(fs::read_to_string(&cfg.tls.key_path).unwrap(), served_key);
+        assert_eq!(fs::read_to_string(&pending).unwrap(), in_flight);
+
+        // Nor does one that does not parse stop a start.
+        fs::write(&pending, "not a key\n").unwrap();
+        assert!(from_config(&cfg).unwrap().is_some());
+        assert!(pending.exists());
     }
 
     #[test]

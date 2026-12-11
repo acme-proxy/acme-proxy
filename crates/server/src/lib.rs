@@ -349,28 +349,6 @@ pub async fn serve_on_with_reloads(
         admin_tls,
     } = generation;
 
-    // The one task that drains the queue. Held under `AbortOnDrop` for the same
-    // reason the reapers are — an un-cancelled loop holding an `Arc<Database>`
-    // per `serve_on` call — and, unlike the relay tasks this replaced, it does
-    // *not* need to outlive this function: the work is durable now, so a job cut
-    // short is re-claimed from its own row rather than lost. It takes the same
-    // shutdown signal as both listeners, so a stop is graceful rather than an
-    // abort: it releases its leases on the way out, and a restart therefore
-    // re-claims its own work immediately instead of waiting one out. The wait
-    // for that stop is at the end of this function — `AbortOnDrop` is the
-    // backstop for the paths that return before it, where an abort is the only
-    // thing on offer.
-    //
-    // Neither the registry it drains nor the `[jobs]` section it paces itself
-    // from is a value: both are cells a reload republishes, so a changed
-    // retention, a rebuilt notify map and a retuned lease or concurrency all
-    // reach the runner without restarting it. `jobs.max_attempts` is the third
-    // piece and does not come through here — it belongs to the enqueue side, so
-    // it is published onto `job_queue` itself.
-    //
-    // Only the `worker` role runs it. The cells are created either way, so the
-    // supervisor keeps one shape and a reload republishes into them whether or
-    // not anything is draining here.
     // One certificate manager per listener this process serves. A worker-only
     // process serves none, so it runs none: the key belongs on the host that
     // presents it.
@@ -394,6 +372,28 @@ pub async fn serve_on_with_reloads(
     .collect();
     drop(tls_swap_tx);
 
+    // The one task that drains the queue. Held under `AbortOnDrop` for the same
+    // reason the reapers are — an un-cancelled loop holding an `Arc<Database>`
+    // per `serve_on` call — and, unlike the relay tasks this replaced, it does
+    // *not* need to outlive this function: the work is durable now, so a job cut
+    // short is re-claimed from its own row rather than lost. It takes the same
+    // shutdown signal as both listeners, so a stop is graceful rather than an
+    // abort: it releases its leases on the way out, and a restart therefore
+    // re-claims its own work immediately instead of waiting one out. The wait
+    // for that stop is at the end of this function — `AbortOnDrop` is the
+    // backstop for the paths that return before it, where an abort is the only
+    // thing on offer.
+    //
+    // Neither the registry it drains nor the `[jobs]` section it paces itself
+    // from is a value: both are cells a reload republishes, so a changed
+    // retention, a rebuilt notify map and a retuned lease or concurrency all
+    // reach the runner without restarting it. `jobs.max_attempts` is the third
+    // piece and does not come through here — it belongs to the enqueue side, so
+    // it is published onto `job_queue` itself.
+    //
+    // Only the `worker` role runs it. The cells are created either way, so the
+    // supervisor keeps one shape and a reload republishes into them whether or
+    // not anything is draining here.
     let (registry_tx, registry_rx) = tokio::sync::watch::channel(Arc::new(job_registry));
     let (jobs_tx, jobs_rx) = tokio::sync::watch::channel(Arc::new(config.jobs.clone()));
     let mut job_runner = roles.has(ProcessRole::Worker).then(|| {
