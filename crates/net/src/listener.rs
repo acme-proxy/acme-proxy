@@ -511,6 +511,26 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::TlsConnector;
 
+    /// The single-buffer write path hyper does not take is still the plain
+    /// stream's own: bytes written through `MaybeTls` arrive unchanged, and a
+    /// shutdown ends the peer's read.
+    #[tokio::test]
+    async fn a_plain_connection_writes_through_the_single_buffer_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let mut client = client.unwrap();
+        let mut server = MaybeTls::Plain(accepted.unwrap().0);
+
+        server.write_all(b"hello").await.unwrap();
+        server.flush().await.unwrap();
+        server.shutdown().await.unwrap();
+
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, b"hello");
+    }
+
     /// A `ServerConfig` with TLS enabled, its material inside `dir`.
     fn tls_config(dir: &TempDir, base_url: &str) -> ServerConfig {
         ServerConfig {

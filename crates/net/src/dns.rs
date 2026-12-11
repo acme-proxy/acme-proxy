@@ -304,22 +304,7 @@ mod tests {
         assert!(HickoryResolver::from_address_uncached(addr).is_ok());
     }
 
-    /// A resolver that must never be asked anything — `connect` on a literal
-    /// IP should not need one.
-    struct UnreachableResolver;
-
-    #[async_trait]
-    impl Resolver for UnreachableResolver {
-        async fn reverse(&self, _ip: IpAddr) -> Result<Vec<String>, String> {
-            unreachable!("connect never looks up PTR records")
-        }
-        async fn forward(&self, _name: &str) -> Result<Vec<IpAddr>, String> {
-            unreachable!("a literal IP must short-circuit before this is called")
-        }
-        async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-            unreachable!("connect never looks up TXT records")
-        }
-    }
+    use crate::testutil::UnreachableResolver;
 
     #[tokio::test]
     async fn connect_short_circuits_a_literal_ip() {

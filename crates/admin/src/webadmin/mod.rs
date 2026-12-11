@@ -1080,6 +1080,139 @@ mod tests {
 
     /// `require_mfa` is a promise about every operator, and an OpenID Connect
     /// realm keeps it only by asserting the provider's second factor.
+    /// An LDAP realm that would start: `ldaps://`, a base DN, a filter naming
+    /// the user, and one group granting a role.
+    fn ldap_provider() -> acme_proxy_core::config::LdapProviderConfig {
+        let mut provider = acme_proxy_core::config::LdapProviderConfig {
+            url: "ldaps://ldap.example".to_string(),
+            user_base_dn: "ou=people,dc=example".to_string(),
+            ..Default::default()
+        };
+        provider.roles.admin = vec!["cn=admins,dc=example".to_string()];
+        provider
+    }
+
+    /// An OpenID Connect realm that would start.
+    fn oidc_provider() -> acme_proxy_core::config::OidcProviderConfig {
+        let mut provider = acme_proxy_core::config::OidcProviderConfig {
+            issuer: "https://idp.example".to_string(),
+            client_id: "acme-proxy".to_string(),
+            ..Default::default()
+        };
+        provider.roles.admin = vec!["admins".to_string()];
+        provider
+    }
+
+    #[test]
+    fn every_ldap_realm_refusal_names_its_key() {
+        type Edit = fn(&mut acme_proxy_core::config::LdapProviderConfig);
+        let cases: [(Edit, &str); 8] = [
+            (
+                |p| p.url = "not a url".to_string(),
+                "admin.auth.ldap.corp.url `not a url`",
+            ),
+            (
+                |p| p.start_tls = true,
+                "start_tls is set on an ldaps:// URL",
+            ),
+            (
+                |p| p.url = "ldap://ldap.example".to_string(),
+                "is plain ldap:// without start_tls",
+            ),
+            (
+                |p| p.url = "http://ldap.example".to_string(),
+                "scheme `http` (expected ldaps or ldap)",
+            ),
+            (
+                |p| p.user_base_dn = " ".to_string(),
+                "admin.auth.ldap.corp.user_base_dn is empty",
+            ),
+            (
+                |p| p.user_filter = "(uid=alice)".to_string(),
+                "does not mention {username}",
+            ),
+            (
+                |p| p.nested_groups = true,
+                "admin.auth.ldap.corp.nested_groups needs group_search_base",
+            ),
+            (
+                |p| p.roles = acme_proxy_core::config::RoleMapConfig::default(),
+                "admin.auth.ldap.corp.roles grants no role",
+            ),
+        ];
+        for (edit, expected) in cases {
+            let mut provider = ldap_provider();
+            edit(&mut provider);
+            let mut config = enabled();
+            config.admin.auth.ldap.insert("corp".to_string(), provider);
+            let error = check_config(&config).unwrap_err().to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+
+        // The accepted shapes: ldaps, ldap with StartTLS, plain ldap on loopback.
+        for (url, start_tls) in [
+            ("ldaps://ldap.example", false),
+            ("ldap://ldap.example", true),
+            ("ldap://127.0.0.1:3389", false),
+        ] {
+            let mut provider = ldap_provider();
+            provider.url = url.to_string();
+            provider.start_tls = start_tls;
+            let mut config = enabled();
+            config.admin.auth.ldap.insert("corp".to_string(), provider);
+            check_config(&config).unwrap_or_else(|error| panic!("{url}: {error}"));
+        }
+    }
+
+    #[test]
+    fn every_oidc_realm_refusal_names_its_key() {
+        type Edit = fn(&mut acme_proxy_core::config::OidcProviderConfig);
+        let cases: [(Edit, &str); 4] = [
+            (
+                |p| p.issuer = "not a url".to_string(),
+                "admin.auth.oidc.corp.issuer `not a url`",
+            ),
+            (
+                |p| p.issuer = "http://idp.example".to_string(),
+                "must be https",
+            ),
+            (
+                |p| p.client_id = " ".to_string(),
+                "admin.auth.oidc.corp.client_id is empty",
+            ),
+            (
+                |p| p.roles = acme_proxy_core::config::RoleMapConfig::default(),
+                "admin.auth.oidc.corp.roles grants no role",
+            ),
+        ];
+        for (edit, expected) in cases {
+            let mut provider = oidc_provider();
+            edit(&mut provider);
+            let mut config = enabled();
+            config.admin.auth.oidc.insert("corp".to_string(), provider);
+            let error = check_config(&config).unwrap_err().to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_panel_with_no_way_to_sign_in_is_refused() {
+        let mut config = enabled();
+        config.admin.auth.local = false;
+        let error = check_config(&config).unwrap_err().to_string();
+        assert!(
+            error.contains("nobody could sign in to the panel"),
+            "{error}"
+        );
+
+        config
+            .admin
+            .auth
+            .ldap
+            .insert("corp".to_string(), ldap_provider());
+        check_config(&config).expect("an LDAP realm is a way in");
+    }
+
     #[test]
     fn require_mfa_refuses_an_oidc_realm_that_asserts_no_second_factor() {
         let mut config = enabled();

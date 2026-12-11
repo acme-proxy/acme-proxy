@@ -124,6 +124,13 @@ mod tests {
     use std::collections::HashMap;
     use std::net::IpAddr;
 
+    /// The resolver is opaque, so `Debug` names the validator alone.
+    #[test]
+    fn debug_names_the_validator_without_its_resolver() {
+        let validator = Dns01Validator::from_config(Arc::new(StubResolver::default()));
+        assert_eq!(format!("{validator:?}"), "Dns01Validator");
+    }
+
     /// A resolver answering TXT queries from a canned map.
     #[derive(Default)]
     struct StubResolver {

@@ -851,6 +851,30 @@ mod tests {
         assert!(error.contains("DC=com, DC=example"), "{error}");
     }
 
+    /// A token configured in a build without PKCS#11 support is a startup
+    /// error naming the feature, never a quiet fallback to a file key.
+    #[cfg(not(feature = "hsm"))]
+    #[tokio::test]
+    async fn a_pkcs11_key_source_without_the_feature_is_refused_by_name() {
+        let dir = acme_proxy_core::testutil::TempDir::new("ca");
+        let cfg = LocalCaConfig {
+            key_source: "pkcs11".to_string(),
+            cert_path: dir.join("ca.pem").to_string_lossy().into_owned(),
+            key_path: dir.join("ca.key").to_string_lossy().into_owned(),
+            crl_path: dir.join("ca.crl").to_string_lossy().into_owned(),
+            ..LocalCaConfig::default()
+        };
+        let error = LocalCa::load_or_generate(&cfg, memory_db().await)
+            .err()
+            .expect("a pkcs11 key source must be refused without the feature")
+            .to_string();
+        assert!(error.contains("--features hsm"), "{error}");
+        assert!(
+            !dir.join("ca.key").exists(),
+            "no file key may be generated in its place"
+        );
+    }
+
     /// Proves the config actually reaches the *persisted* CA, not just the
     /// `generate_ca` helper in isolation — the real entrypoint operators use.
     #[tokio::test]

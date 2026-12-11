@@ -669,6 +669,44 @@ async fn an_unreachable_provider_is_unavailable_not_a_wrong_credential() {
     );
 }
 
+/// A verified token that names nobody is refused: the configured
+/// `username_claim` is what the operator is provisioned as.
+#[tokio::test]
+async fn a_token_without_the_username_claim_is_refused() {
+    let idp = MockIdp::start().await;
+    let (app, database) = app_with(&idp, |_| {}).await;
+
+    for username in [Value::Null, json!("  ")] {
+        let flow = start(&app).await;
+        let mut token_claims = claims(&idp, &flow, "bob", &["staff"]);
+        token_claims["preferred_username"] = username;
+        idp.authorize("code-1", &flow, token_claims);
+        assert_eq!(
+            callback(&app, &flow, "code-1").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert!(
+        AdminUser::find_by_username("bob", &database)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A discovery document that names another issuer is not this provider's: its
+/// endpoints and keys are not trusted, and the sign-in cannot start.
+#[tokio::test]
+async fn a_discovery_document_for_another_issuer_is_refused() {
+    let idp = MockIdp::start().await;
+    let (app, _database) = app_with(&idp, |_| {}).await;
+    idp.state.lock().unwrap().issuer = "https://elsewhere.example".to_string();
+    assert_eq!(
+        get(&app, "/ui/login/oidc/corp", &[]).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
 #[tokio::test]
 async fn an_unknown_provider_is_not_found() {
     let idp = MockIdp::start().await;

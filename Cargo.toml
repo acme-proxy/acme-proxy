@@ -46,6 +46,8 @@ sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite", "postgres", "
 config = { version = "0.15", default-features = false, features = ["toml"] } # Configuration (TOML + env)
 uuid = { version = "1.23.4", features = ["v7", "serde"] }
 tracing = "0.1.44"
+# Test harness only: the sink logger `tests/common` installs (see `init_tracing`).
+log = { version = "0.4.35", features = ["std"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 base64 = "0.23.0"
 ring = "0.17.14"
@@ -187,6 +189,7 @@ async-trait.workspace = true
 axum.workspace = true
 hex.workspace = true
 http-body-util.workspace = true
+log.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 rustls.workspace = true

@@ -1516,26 +1516,34 @@ pub(crate) mod tests {
                 event.kind()
             );
         }
-        // A revocation reached through the admin CLI has no client address.
-        assert_eq!(events[4].client_ip(), None);
-        assert_eq!(events[1].client_ip(), Some("203.0.113.5"));
-
-        // Order and serial only exist once there is a certificate to name.
-        assert_eq!(events[1].order_id(), None);
-        assert_eq!(events[2].cert_serial(), None);
-        for event in &per_subject[2..] {
-            assert_eq!(event.order_id(), Some("ord-1"));
+        // Every accessor of every per-subject event, so a variant answering
+        // the wrong field fails here rather than as an empty variable in a
+        // `custom` hook. A revocation reached through the admin CLI has no
+        // client address; order and serial exist once there is a certificate
+        // to name; only issuance carries the names the certificate is for.
+        let ip = Some("203.0.113.5");
+        /// `client_ip`, `order_id`, `cert_serial`, `identifiers_joined`.
+        type Expected<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>, &'a str);
+        let expected: [Expected; 5] = [
+            (ip, None, None, ""),
+            (ip, None, None, ""),
+            (
+                ip,
+                Some("ord-1"),
+                Some("0a0b"),
+                "a.example.com,b.example.com",
+            ),
+            (None, Some("ord-1"), Some("0a0b"), ""),
+            (ip, Some("ord-1"), None, ""),
+        ];
+        for (event, (client_ip, order_id, cert_serial, identifiers)) in
+            per_subject.iter().zip(expected)
+        {
+            assert_eq!(event.client_ip(), client_ip, "{}", event.kind());
+            assert_eq!(event.order_id(), order_id, "{}", event.kind());
+            assert_eq!(event.cert_serial(), cert_serial, "{}", event.kind());
+            assert_eq!(event.identifiers_joined(), identifiers, "{}", event.kind());
         }
-        assert_eq!(events[3].cert_serial(), Some("0a0b"));
-        assert_eq!(events[4].cert_serial(), Some("0a0b"));
-        assert_eq!(events[5].cert_serial(), None);
-
-        // Only issuance carries the names the certificate is for.
-        assert_eq!(
-            events[3].identifiers_joined(),
-            "a.example.com,b.example.com"
-        );
-        assert_eq!(events[5].identifiers_joined(), "");
 
         // The web-admin security events: no ACME subject, but a client address
         // and their own recipient (the operator's contact address).

@@ -1250,6 +1250,31 @@ mod tests {
                     json: false,
                 },
             },
+            Command::Audit {
+                command: crate::cli::audit::AuditCommand::List {
+                    profile: None,
+                    account_id: None,
+                    order_id: None,
+                    cert_serial: None,
+                    event: None,
+                    outcome: None,
+                    since_days: None,
+                    limit: window::DEFAULT_LIMIT,
+                    offset: 0,
+                    json: false,
+                },
+            },
+            // `Filter` is absent for `Profile`'s reason: it shows a profile's
+            // policy, and this configuration mounts none.
+            Command::Admin {
+                command: crate::cli::webadmin::AdminCommand::User {
+                    command: crate::cli::webadmin::AdminUserCommand::List {
+                        limit: window::DEFAULT_LIMIT,
+                        offset: 0,
+                        json: false,
+                    },
+                },
+            },
             Command::Man,
             Command::Completions {
                 shell: clap_complete::aot::Shell::Bash,
@@ -1277,6 +1302,25 @@ mod tests {
             .await
             .expect("every command must succeed against an empty database");
         }
+    }
+
+    /// `migrate` against a schema that is already current is a no-op that says
+    /// so, not a second application.
+    #[tokio::test]
+    async fn dispatch_migrate_on_a_current_schema_is_a_no_op() {
+        let database = Arc::new(Database::connect_in_memory().await.unwrap());
+        assert!(database.pending_migrations().await.unwrap().is_empty());
+        dispatch(
+            Some(Command::Migrate),
+            true,
+            ColorChoice::Never,
+            &mut &b""[..],
+            &Arc::new(Config::default()),
+            database.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(database.pending_migrations().await.unwrap().is_empty());
     }
 
     /// `Transfer`'s arm, which the list above cannot hold.

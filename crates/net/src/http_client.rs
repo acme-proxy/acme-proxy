@@ -762,23 +762,7 @@ mod tests {
         use crate::testutil::{FakeProxy, ProxyBehaviour};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        /// Everything here targets `127.0.0.1` literally, which
-        /// [`crate::dns::connect`] short-circuits before asking a resolver —
-        /// except `resolving`, below, which is the one case that needs a name.
-        struct UnreachableResolver;
-
-        #[async_trait::async_trait]
-        impl Resolver for UnreachableResolver {
-            async fn reverse(&self, _ip: std::net::IpAddr) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-            async fn forward(&self, _name: &str) -> Result<Vec<std::net::IpAddr>, String> {
-                unreachable!("a literal 127.0.0.1 must short-circuit before this is called")
-            }
-            async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-        }
+        use crate::testutil::UnreachableResolver;
 
         /// Answers every name with loopback, for the cases that need a real
         /// hostname on the wire.

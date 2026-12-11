@@ -428,6 +428,20 @@ mod tests {
         assert_eq!(eab.label.as_deref(), Some("team-a"));
     }
 
+    /// The row travels into errors and log lines; its `Debug` must never
+    /// carry the HMAC key.
+    #[tokio::test]
+    async fn debug_names_the_key_but_never_prints_the_secret() {
+        let db = Arc::new(Database::connect_for_test().await.unwrap());
+        let eab = Eab::create(Some("team-a".to_string()), None, &db)
+            .await
+            .unwrap();
+        let printed = format!("{eab:?}");
+        assert!(printed.contains(&eab.kid.to_string()), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+        assert!(!printed.contains(&format!("{:?}", eab.secret)), "{printed}");
+    }
+
     #[tokio::test]
     async fn find_by_kid_round_trip() {
         let db = Arc::new(Database::connect_for_test().await.unwrap());

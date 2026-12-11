@@ -24,6 +24,7 @@ dependencies = [
  "clap_mangen",
  "hex",
  "http-body-util",
+ "log",
  "rcgen",
  "ring",
  "rustls",

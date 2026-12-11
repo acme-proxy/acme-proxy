@@ -266,3 +266,21 @@ pub(crate) async fn apply_delete_account(
 fn not_found(id: &str) -> AdminError {
     AdminError::not_found(crate::admin::subject::Subject::Account.missing(id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    /// A contact `newAccount` would refuse is the client's `400`, with the
+    /// reason; a database failure is ours.
+    #[test]
+    fn contact_error_tells_a_refusal_from_a_failure() {
+        let refused = contact_error(admin::ContactError::Invalid("mailto only".to_string()));
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused.message, "mailto only");
+
+        let failed = contact_error(admin::ContactError::Database(sqlx::Error::PoolClosed));
+        assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+}

@@ -396,7 +396,6 @@ pub(crate) fn verify_acme_identifier(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::Resolver;
     use rcgen::{CertificateParams, CustomExtension, KeyPair, SanType};
 
     const KEY_AUTH: &str = "token-value.thumbprint-value";
@@ -591,6 +590,35 @@ mod tests {
         ));
     }
 
+    /// Two acmeIdentifier extensions leave no single digest to check: which one
+    /// a verifier reads would decide the verdict, so the certificate is refused.
+    #[test]
+    fn a_duplicated_acme_identifier_extension_is_refused() {
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut params = CertificateParams::default();
+        params.subject_alt_names = vec![dns_san("example.com")];
+        let digest_of = |text: &str| {
+            let mut value = vec![0x04, 0x20];
+            value.extend_from_slice(digest::digest(&digest::SHA256, text.as_bytes()).as_ref());
+            let mut extension = CustomExtension::from_oid_content(ACME_IDENTIFIER_OID, value);
+            extension.set_criticality(true);
+            extension
+        };
+        params.custom_extensions = vec![digest_of(KEY_AUTH), digest_of("something-else")];
+        let der = params
+            .self_signed(&key_pair)
+            .unwrap()
+            .der()
+            .as_ref()
+            .to_vec();
+
+        assert!(matches!(
+            verify_acme_identifier(&der, "example.com", KEY_AUTH),
+            Err(ChallengeError::IncorrectResponse(detail))
+                if detail.contains("malformed acmeIdentifier extension")
+        ));
+    }
+
     #[test]
     fn an_unparsable_certificate_is_a_tls_error() {
         assert!(matches!(
@@ -657,22 +685,7 @@ mod tests {
         use tokio::net::TcpListener;
         use tokio_rustls::TlsAcceptor;
 
-        /// Every test here targets `127.0.0.1` literally, so `dns::connect`
-        /// short-circuits before ever asking a resolver anything.
-        struct UnreachableResolver;
-
-        #[async_trait]
-        impl Resolver for UnreachableResolver {
-            async fn reverse(&self, _ip: std::net::IpAddr) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-            async fn forward(&self, _name: &str) -> Result<Vec<std::net::IpAddr>, String> {
-                unreachable!("a literal 127.0.0.1 must short-circuit before this is called")
-            }
-            async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-        }
+        use crate::testutil::UnreachableResolver;
 
         fn probe() -> RustlsProbe {
             RustlsProbe::new(crate::testutil::outbound_with(Arc::new(

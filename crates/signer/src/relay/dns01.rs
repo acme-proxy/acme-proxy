@@ -445,8 +445,19 @@ mod tests {
                 Box::new(|c: &mut Rfc2136Config| c.server = "not-an-address".to_string()),
             ),
             (
+                "rfc2136.zone",
+                // A label longer than 63 octets is not a DNS name.
+                Box::new(|c: &mut Rfc2136Config| c.zone = format!("{}.example", "a".repeat(64))),
+            ),
+            (
                 "tsig_key_name",
                 Box::new(|c: &mut Rfc2136Config| c.tsig_key_name = String::new()),
+            ),
+            (
+                "tsig_key_name is not a DNS name",
+                Box::new(|c: &mut Rfc2136Config| {
+                    c.tsig_key_name = format!("{}.example", "k".repeat(64))
+                }),
             ),
             (
                 "base64",

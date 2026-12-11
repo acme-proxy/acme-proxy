@@ -401,3 +401,51 @@ pub(crate) async fn resolve_order_profile(
 fn not_found(id: &str) -> AdminError {
     AdminError::not_found(crate::admin::subject::Subject::Order.missing(id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    /// The status an operator acts on: their own mistake is `400`, a signer
+    /// that did not revoke is `502` (retry), and anything of ours is `500`.
+    #[test]
+    fn revoke_error_maps_each_failure_onto_the_status_an_operator_acts_on() {
+        let cases = [
+            (
+                RevokeError::BadReason(7),
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+            ),
+            (
+                RevokeError::Signer(acme_proxy_signer::SignerError::Internal("down".to_string())),
+                StatusCode::BAD_GATEWAY,
+                "signer_failed",
+            ),
+            (
+                RevokeError::Abandoned {
+                    job: uuid::Uuid::nil(),
+                    reason: "cancelled".to_string(),
+                },
+                StatusCode::BAD_GATEWAY,
+                "signer_failed",
+            ),
+            (
+                RevokeError::Database(sqlx::Error::PoolClosed),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+            ),
+            (
+                RevokeError::Internal("unparsable chain".to_string()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+            ),
+        ];
+        for (error, status, code) in cases {
+            let label = error.to_string();
+            let mapped = revoke_error(error);
+            assert_eq!(mapped.status, status, "{label}");
+            assert_eq!(mapped.code, code, "{label}");
+        }
+    }
+}

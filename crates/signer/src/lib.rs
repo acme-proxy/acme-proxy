@@ -932,6 +932,42 @@ mod tests {
         );
     }
 
+    /// What each backend claims, so two profiles cannot share it under
+    /// different configurations: a CA's three files plus, for a token key, a
+    /// pseudo-path naming the key; a relay's account key; nothing for a
+    /// backend that keeps no state of its own.
+    #[test]
+    fn signer_paths_names_what_each_backend_owns() {
+        let mut local = SignerConfig {
+            backend: "local_ca".to_string(),
+            ..SignerConfig::default()
+        };
+        assert_eq!(signer_paths(&local).len(), 3);
+        local.local_ca.key_source = "pkcs11".to_string();
+        local.local_ca.pkcs11.token_label = "ca-token".to_string();
+        local.local_ca.pkcs11.key_label = "ca-key".to_string();
+        let paths = signer_paths(&local);
+        assert_eq!(paths.len(), 4);
+        assert!(
+            paths[3].starts_with("pkcs11:") && paths[3].contains("#ca-token#ca-key#"),
+            "{}",
+            paths[3]
+        );
+
+        let mut relay = SignerConfig {
+            backend: "relay".to_string(),
+            ..SignerConfig::default()
+        };
+        relay.relay.account_key_path = "/var/lib/acme/upstream.key".to_string();
+        assert_eq!(signer_paths(&relay), ["/var/lib/acme/upstream.key"]);
+
+        let custom = SignerConfig {
+            backend: "custom".to_string(),
+            ..SignerConfig::default()
+        };
+        assert!(signer_paths(&custom).is_empty());
+    }
+
     /// Two endpoints configured identically share **one** backend instance.
     ///
     /// Not an optimization: a second `LocalCa` over the same files would keep

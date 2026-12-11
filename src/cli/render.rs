@@ -847,6 +847,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
     use acme_proxy_admin::admin::ops::load_order_detail;
     use acme_proxy_core::audit::ClientContext;
     use acme_proxy_core::identifier::Identifier;
@@ -889,6 +890,16 @@ mod tests {
         out
     }
 
+    /// A job's last error is cut to fit a listing line, on a character
+    /// boundary: slicing inside a multi-byte character would panic.
+    #[test]
+    fn truncate_keeps_short_text_and_cuts_long_text_on_a_char_boundary() {
+        assert_eq!(truncate("short", 60), "short");
+        assert_eq!(truncate("abcdef", 3), "abc…");
+        // `é` is two bytes: a cut at byte 2 would land inside it.
+        assert_eq!(truncate("aéb", 2), "a…");
+    }
+
     /// The detail an operator's row could not carry, and the layout rule every
     /// renderer here keeps: strip the escapes and the plain rendering comes
     /// back byte for byte.
@@ -929,6 +940,19 @@ mod tests {
         assert!(enabled.contains("totp           enabled"), "{enabled}");
         assert!(enabled.contains("recovery_codes 7"));
         assert!(enabled.contains("last_login     "), "{enabled}");
+
+        // Where its security notices go, and the addresses it signed in from.
+        user.contact_email = Some("alice@example.com".to_string());
+        user.known_login_ips = vec!["192.0.2.1".to_string(), "192.0.2.2".to_string()];
+        let reachable = render_admin_user_detail_text(&user, 7, Palette::plain());
+        assert!(
+            reachable.contains("contact        alice@example.com"),
+            "{reachable}"
+        );
+        assert!(
+            reachable.contains("known_ips      192.0.2.1, 192.0.2.2"),
+            "{reachable}"
+        );
     }
 
     /// `profile list`'s row, and the one field on it that is a warning rather
@@ -1211,6 +1235,15 @@ mod tests {
         }
         // Seeded at creation, so this one is present even on a fresh account.
         assert!(text.contains("last_seen     "), "{text}");
+
+        // Both lines appear once there is something to say.
+        let kid = acme_proxy_store::id::mint();
+        let mut seen = seen;
+        seen.terms_of_service_agreed = Some(true);
+        seen.eab_kid = Some(kid);
+        let text = render_account_detail_text(&seen, Palette::plain());
+        assert!(text.contains("terms         true"), "{text}");
+        assert!(text.contains(&format!("eab_kid       {kid}")), "{text}");
     }
 
     #[test]
