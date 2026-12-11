@@ -43,9 +43,9 @@ Apache-2.0 OR MIT.
 - **Label values reach the library raw**, and it escapes them (since 0.25.2).
   Before that release this module escaped them itself; doing both escapes
   twice.
-- **Two histograms**: request latency by profile and route, and issuance latency
-  (finalize accepted to certificate stored) by profile. Neither carries `status`
-  or `reason`, since a histogram multiplies every label by its buckets.
+- **Two histograms**: request latency by endpoint and route, and issuance
+  latency (finalize accepted to certificate stored) by endpoint. Neither carries
+  `status` or `reason`, since a histogram multiplies every label by its buckets.
 
 ## Consequences
 

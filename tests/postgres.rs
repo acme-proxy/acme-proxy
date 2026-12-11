@@ -165,7 +165,7 @@ async fn a_nonce_is_spent_exactly_once_on_both_backends() {
 
 /// One predecessor, one live claim — enforced by a partial unique index.
 ///
-/// The index is `(profile, replaces) WHERE replaces IS NOT NULL AND status !=
+/// The index is `(endpoint, replaces) WHERE replaces IS NOT NULL AND status !=
 /// 'invalid'`, and both dialects spell it the same way. What differs is the
 /// *error*: SQLite names the columns and gives sqlx no constraint name, while
 /// PostgreSQL names the index and never the columns. `is_replaces_conflict`
@@ -395,7 +395,7 @@ async fn one_key_registering_twice_is_one_account_on_both_backends() {
         // what the recovery inside `find_or_create` rests on. Provoked with a
         // direct insert, since `find_or_create` is the thing that hides it.
         let error = acme_proxy_store::sql::query(
-            "INSERT INTO accounts (id, profile, pubkey, contact, status, created_at) \
+            "INSERT INTO accounts (id, endpoint, pubkey, contact, status, created_at) \
              VALUES (?, 'default', ?, '[]', 'valid', 0);",
         )
         .bind(acme_proxy_store::id::mint())
@@ -752,4 +752,133 @@ async fn the_in_flight_cap_holds_under_concurrent_claims_on_both_backends() {
 
         assert_eq!(second.await.unwrap(), ValidationClaim::Limited);
     });
+}
+
+/// The PostgreSQL migration set, embedded as `acme_proxy_store::db` embeds it.
+static PG_MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("crates/store/migrations-postgres");
+
+/// Version of `20261026120000_profile_to_endpoint.sql`, which renamed every
+/// `profile` column, table and index to `endpoint`.
+const PROFILE_TO_ENDPOINT: i64 = 20_261_026_120_000;
+
+/// The PostgreSQL twin of `acme_proxy_store::db`'s
+/// `the_endpoint_rename_keeps_every_row_and_rewrites_queued_payloads`:
+/// its payload rewrite is a `DO` block of its own, not a port of the
+/// SQLite statements, and its constraint and index renames have no SQLite
+/// counterpart at all. Here rather than beside its twin because it only ever
+/// runs on the `postgres` job: in the crate, the coverage job counted its whole
+/// body as missed.
+#[tokio::test]
+async fn the_endpoint_rename_keeps_every_row_on_postgres() {
+    let Some(url) = testutil::postgres_url().await else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+
+    let mut rename = None;
+    for migration in PG_MIGRATIONS.iter() {
+        if migration.version == PROFILE_TO_ENDPOINT {
+            rename = Some(migration);
+            break;
+        }
+        sqlx::raw_sql(migration.sql.clone())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let rename = rename.expect("the endpoint rename is in the PostgreSQL set");
+
+    sqlx::raw_sql(
+        "\
+INSERT INTO accounts (id, profile, pubkey, contact, status, created_at) VALUES
+  ('01900000-0000-7000-8000-000000000001', 'le', '\\xaa', '[]', 'valid', 100);
+INSERT INTO audit_log (created_at, event, outcome, profile, actor_kind) VALUES
+  (110, 'profile_issuer_accepted', 'success', 'le', 'cli');
+INSERT INTO profile_issuers (profile, issuer, recorded_at) VALUES ('le', 'abcd', 111);
+INSERT INTO jobs (id, kind, dedup_key, payload, status, run_at, max_attempts, created_at,
+              updated_at) VALUES
+  ('01900000-0000-7000-8000-000000000010', 'notify_deliver', 'n1',
+   '{\"profile\":\"le\",\"backend\":\"b\",\"event\":{\"hook\":\"profile_mounted\",\"profile\":\"le\"}}',
+   'ready', 1, 5, 1, 1),
+  ('01900000-0000-7000-8000-000000000011', 'relay', 'r1',
+   '{\"order_id\":\"o\",\"profile\":\"le\"}', 'ready', 1, 5, 1, 1),
+  ('01900000-0000-7000-8000-000000000012', 'k', 'bad', 'not json, profile',
+   'ready', 1, 5, 1, 1),
+  ('01900000-0000-7000-8000-000000000013', 'k', 'arr', '[\"profile\"]', 'ready', 1, 5, 1, 1);
+",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(rename.sql.clone())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let audit: (String, String) = sqlx::query_as("SELECT endpoint, event FROM audit_log;")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audit, ("le".into(), "endpoint_issuer_accepted".into()));
+    for query in [
+        "SELECT endpoint FROM accounts;",
+        "SELECT endpoint FROM endpoint_issuers;",
+    ] {
+        let endpoint: String = sqlx::query_scalar(query).fetch_one(&pool).await.unwrap();
+        assert_eq!(endpoint, "le", "{query}");
+    }
+
+    let payload = |dedup: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT payload FROM jobs WHERE dedup_key = $1;")
+                .bind(dedup)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let notify: serde_json::Value = serde_json::from_str(&payload("n1").await).unwrap();
+    assert_eq!(
+        notify,
+        serde_json::json!({
+            "endpoint": "le",
+            "backend": "b",
+            "event": {"hook": "endpoint_mounted", "endpoint": "le"},
+        })
+    );
+    let relay: serde_json::Value = serde_json::from_str(&payload("r1").await).unwrap();
+    assert_eq!(
+        relay,
+        serde_json::json!({"order_id": "o", "endpoint": "le"})
+    );
+    assert_eq!(payload("bad").await, "not json, profile");
+    assert_eq!(payload("arr").await, "[\"profile\"]");
+
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint \
+         WHERE connamespace = current_schema()::regnamespace \
+           AND conname::text ~ 'profile|endpoint' \
+         UNION SELECT indexname::text FROM pg_indexes \
+         WHERE schemaname = current_schema() AND indexname ~ 'profile|endpoint';",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for expected in [
+        "accounts_endpoint_pubkey_key",
+        "endpoint_issuers_pkey",
+        "idx_orders_endpoint",
+    ] {
+        assert!(names.iter().any(|name| name == expected), "{names:?}");
+    }
+    assert!(
+        !names.iter().any(|name| name.contains("profile")),
+        "{names:?}"
+    );
 }
