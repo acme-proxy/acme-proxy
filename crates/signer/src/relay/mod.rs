@@ -89,6 +89,7 @@ pub enum ChallengeStrategy {
 }
 
 /// Timing knobs for the background relay.
+#[derive(Debug, Clone, Copy)]
 struct PollConfig {
     interval: Duration,
     timeout: Duration,
@@ -243,8 +244,8 @@ impl RelaySigner {
                     let (strategy, dns01_alias) = build_challenge_strategy(
                         cfg,
                         &parts.database,
-                        poll.timeout,
-                        outbound.clone(),
+                        parts.egress.outbound(),
+                        poll,
                     )?;
 
                     let (client, account, kid) = tokio::runtime::Builder::new_current_thread()
@@ -301,57 +302,22 @@ impl RelaySigner {
 fn build_challenge_strategy(
     cfg: &RelayConfig,
     database: &Arc<Database>,
-    poll_timeout: Duration,
     outbound: acme_proxy_net::http_client::Outbound,
+    poll: PollConfig,
 ) -> anyhow::Result<(ChallengeStrategy, Option<String>)> {
-    // Validated whether or not it is the selected strategy, for
-    // the reason `challenge::from_config` validates names
-    // before checking `bypass`: a typo must not sit unnoticed
-    // until someone switches strategies.
+    let poll_timeout = poll.timeout;
     let mut dns01_alias = None;
     let strategy = match cfg.challenge_strategy.as_str() {
         "bypass" => ChallengeStrategy::Bypass,
-        "dns01" => match cfg.dns01.provider.as_str() {
-            "rfc2136" => {
-                let updater = dns01::Rfc2136Updater::from_config(&cfg.dns01.rfc2136)?;
-                // An alias the key cannot write is refused now,
-                // not at the first issuance.
-                dns01_alias = dns01::alias_record_name(&cfg.dns01.challenge_alias)?;
-                if let Some(alias) = &dns01_alias {
-                    updater.check_in_zone(alias).map_err(|error| {
-                        anyhow::anyhow!(
-                            "signer.relay.dns01.challenge_alias cannot be \
-                             published through rfc2136.zone: {error}"
-                        )
-                    })?;
-                }
-                ChallengeStrategy::Dns01(Arc::new(updater))
-            }
-            "cloudflare" => {
-                let updater = dns01::cloudflare::CloudflareUpdater::from_config(
-                    &cfg.dns01.cloudflare,
-                    outbound,
-                )?;
-                // The same startup refusal, against the zone this provider
-                // writes: which key to go and edit is named in the message.
-                dns01_alias = dns01::alias_record_name(&cfg.dns01.challenge_alias)?;
-                if let Some(alias) = &dns01_alias {
-                    updater.check_in_zone(alias).map_err(|error| {
-                        anyhow::anyhow!(
-                            "signer.relay.dns01.challenge_alias cannot be \
-                             published through signer.relay.dns01.cloudflare.zone: {error}"
-                        )
-                    })?;
-                }
-                ChallengeStrategy::Dns01(Arc::new(updater))
-            }
-            other => {
-                anyhow::bail!(
-                    "unknown signer.relay.dns01.provider: {other} \
-                     (supported: rfc2136, cloudflare)"
-                )
-            }
-        },
+        "dns01" => {
+            let settle = dns01::Settle {
+                interval: poll.interval,
+                timeout: poll.timeout,
+            };
+            let (updater, alias) = dns01::build(&cfg.dns01, outbound, settle)?;
+            dns01_alias = alias;
+            ChallengeStrategy::Dns01(updater)
+        }
         "http01" => {
             // Nothing to validate: unlike `dns01`, this
             // strategy has no credential and no remote

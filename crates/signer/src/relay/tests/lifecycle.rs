@@ -99,7 +99,7 @@ async fn the_cloudflare_provider_needs_every_key_it_reads() {
     ));
     assert!(error.contains("cloudflare.zone_id"), "{error}");
 
-    cfg.dns01.cloudflare.zone_id = "0123456789abcdef".to_string();
+    cfg.dns01.cloudflare.zone_id = "0123456789abcdef0123456789abcdef".to_string();
     let error = startup_error(RelaySigner::from_config(
         &cfg,
         &relay_parts(db.clone(), no_notifiers(), test_queue(db)),
@@ -121,7 +121,8 @@ async fn the_cloudflare_provider_builds_from_a_complete_config() {
     cfg.dns01.cloudflare = acme_proxy_core::config::CloudflareConfig {
         api_token: "token".to_string(),
         zone: "example.com".to_string(),
-        zone_id: "0123456789abcdef".to_string(),
+        zone_id: "0123456789abcdef0123456789abcdef".to_string(),
+        ..acme_proxy_core::config::CloudflareConfig::default()
     };
 
     let signer = RelaySigner::from_config(
@@ -145,7 +146,8 @@ async fn an_alias_outside_the_cloudflare_zone_is_a_startup_error() {
     cfg.dns01.cloudflare = acme_proxy_core::config::CloudflareConfig {
         api_token: "token".to_string(),
         zone: "example.com".to_string(),
-        zone_id: "0123456789abcdef".to_string(),
+        zone_id: "0123456789abcdef0123456789abcdef".to_string(),
+        ..acme_proxy_core::config::CloudflareConfig::default()
     };
     cfg.dns01.challenge_alias = "acme-alias.net.".to_string();
 

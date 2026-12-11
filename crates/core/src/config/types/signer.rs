@@ -171,25 +171,32 @@ pub struct RelayEabConfig {
 }
 /// Which DNS provider the `dns01` challenge strategy writes through.
 ///
-/// `provider` names which of the two sections below is read; the other is
+/// `provider` names which one of the sections below is read; the others are
 /// parsed and ignored, exactly as `[signer.relay]` is read only under the
-/// `relay` backend.
+/// `relay` backend. `signer::relay::dns01` is where each provider's behaviour
+/// and its traps are described.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Dns01Config {
-    /// `rfc2136` (the default) or `cloudflare`.
+    /// `rfc2136` (the default), `script`, `cloudflare`, `route53`, `google`,
+    /// `digitalocean`, `linode`, `dnsimple` or `ovh`.
     pub provider: String,
     /// DNS alias mode: a domain, e.g. `acme-alias.net.`, under which every
     /// challenge record is published as `_acme-challenge.<alias>` instead of
     /// `_acme-challenge.<identifier>`. The operator CNAMEs each
     /// `_acme-challenge.<identifier>` there; the CA follows the CNAME. Empty
-    /// (the default) publishes at the identifier's own name.
-    ///
-    /// Applies to both providers: the alias must lie inside the provider's own
-    /// `zone`, which is checked the same way for each.
+    /// (the default) publishes at the identifier's own name. Must lie inside
+    /// the provider's own `zone` (the `script` provider has none to check).
     pub challenge_alias: String,
     pub rfc2136: Rfc2136Config,
+    pub script: ScriptDnsConfig,
     pub cloudflare: CloudflareConfig,
+    pub route53: Route53Config,
+    pub google: GoogleDnsConfig,
+    pub digitalocean: DigitalOceanConfig,
+    pub linode: LinodeConfig,
+    pub dnsimple: DnsimpleConfig,
+    pub ovh: OvhConfig,
     pub propagation: Dns01PropagationConfig,
 }
 
@@ -199,7 +206,14 @@ impl Default for Dns01Config {
             provider: "rfc2136".to_string(),
             challenge_alias: String::new(),
             rfc2136: Rfc2136Config::default(),
+            script: ScriptDnsConfig::default(),
             cloudflare: CloudflareConfig::default(),
+            route53: Route53Config::default(),
+            google: GoogleDnsConfig::default(),
+            digitalocean: DigitalOceanConfig::default(),
+            linode: LinodeConfig::default(),
+            dnsimple: DnsimpleConfig::default(),
+            ovh: OvhConfig::default(),
             propagation: Dns01PropagationConfig::default(),
         }
     }
@@ -242,35 +256,110 @@ pub struct Rfc2136Config {
     pub tsig_key_secret: String,
     pub tsig_algorithm: String,
 }
-/// Cloudflare's DNS API, for a zone hosted on Cloudflare's authoritative
-/// nameservers.
-///
-/// Cloudflare accepts record changes through its API only — it takes no RFC
-/// 2136 update and knows no TSIG key — so a zone there needs this provider
-/// rather than a bridge speaking `nsupdate` to it. See
-/// `signer::relay::dns01::cloudflare` for what each call costs and why a
-/// retraction is two requests where the RFC 2136 provider's is one.
+/// The `script` DNS provider: an operator script publishes and retracts the
+/// record, under the same contract as every other hook (`script_hook`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ScriptDnsConfig {
+    pub script_path: String,
+    #[serde(deserialize_with = "string_list")]
+    pub args: Vec<String>,
+    /// Budget for one run; must be shorter than `signer.relay.poll_timeout`.
+    pub timeout: ConfigDuration,
+}
+
+impl Default for ScriptDnsConfig {
+    fn default() -> Self {
+        Self {
+            script_path: String::new(),
+            args: Vec::new(),
+            timeout: ConfigDuration::from_secs(30),
+        }
+    }
+}
+/// Cloudflare's DNS API, for a zone on Cloudflare's own nameservers.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct CloudflareConfig {
-    /// SENSITIVE — a Cloudflare **API token** (dashboard: My Profile → API
-    /// Tokens), not the legacy global API key. It needs `Zone / DNS / Edit` on
-    /// the zone below, and nothing else: publishing one challenge TXT record
-    /// is the whole of what this server asks of it. Long-lived, since every
-    /// issuance needs it, so it lives in configuration like the TSIG secret
-    /// does; prefer the environment variable over a file on disk.
+    /// SENSITIVE — a scoped API token with `Zone / DNS / Edit` on `zone`, never
+    /// the legacy global API key. `api_token_file` wins when set.
     pub api_token: String,
-    /// The zone's apex name, e.g. `example.com`. A trailing dot is accepted and
-    /// trimmed, since `zone` under `[signer.relay.dns01.rfc2136]` is spelled
-    /// with one. Every challenge name must lie inside it, and one outside is
-    /// refused before any request is sent.
+    pub api_token_file: String,
+    /// The zone's apex, e.g. `example.com` (a trailing dot is accepted).
     pub zone: String,
-    /// The zone's identifier, as Cloudflare's `zones` listing shows it. Required
-    /// rather than looked up by name: a zone renamed or transferred under a
-    /// running server must fail with Cloudflare's own words rather than have
-    /// this server guess at which zone it meant, and the lookup would make an
-    /// unreachable API a startup failure.
+    /// The zone's 32-hex-digit identifier, from the dashboard's overview page.
     pub zone_id: String,
+}
+/// Amazon Route 53, signed with an IAM access key (SigV4).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Route53Config {
+    pub access_key_id: String,
+    /// SENSITIVE. `secret_access_key_file` wins when set.
+    pub secret_access_key: String,
+    pub secret_access_key_file: String,
+    /// The hosted zone's id, e.g. `Z0123456789ABC` (a `/hostedzone/` prefix is
+    /// accepted).
+    pub hosted_zone_id: String,
+    pub zone: String,
+}
+/// Google Cloud DNS, authenticated as a service account.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct GoogleDnsConfig {
+    /// SENSITIVE file — the service account's JSON key, as the console
+    /// downloads it.
+    pub credentials_file: String,
+    pub project: String,
+    /// The managed zone's *name* in Cloud DNS (not its DNS name).
+    pub managed_zone: String,
+    pub zone: String,
+}
+/// DigitalOcean's domains API.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DigitalOceanConfig {
+    /// SENSITIVE. `api_token_file` wins when set.
+    pub api_token: String,
+    pub api_token_file: String,
+    pub zone: String,
+}
+/// Linode's (Akamai Cloud's) domains API.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LinodeConfig {
+    /// SENSITIVE. `api_token_file` wins when set.
+    pub api_token: String,
+    pub api_token_file: String,
+    /// The domain's numeric id, from `linode-cli domains list`.
+    pub domain_id: String,
+    pub zone: String,
+}
+/// DNSimple's v2 API.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DnsimpleConfig {
+    /// SENSITIVE — an account token. `api_token_file` wins when set.
+    pub api_token: String,
+    pub api_token_file: String,
+    /// The numeric account id the zone belongs to.
+    pub account_id: String,
+    pub zone: String,
+}
+/// OVHcloud's API.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OvhConfig {
+    /// `ovh-eu`, `ovh-ca` or `ovh-us`.
+    pub endpoint: String,
+    pub application_key: String,
+    /// SENSITIVE. `application_secret_file` wins when set.
+    pub application_secret: String,
+    pub application_secret_file: String,
+    /// SENSITIVE. `consumer_key_file` wins when set.
+    pub consumer_key: String,
+    pub consumer_key_file: String,
+    pub zone: String,
 }
 /// Configuration for the persistent local-CA signer backend.
 #[derive(Debug, Clone, Deserialize)]

@@ -2,18 +2,15 @@
 //! [`DnsUpdater`], and the one that binds this server to no vendor.
 //!
 //! Works against any authoritative server that implements RFC 2136 — BIND,
-//! PowerDNS, Knot, CoreDNS with the `update` plugin — rather than against one
-//! cloud vendor's API. A zone served by an API that takes no DNS update (one
-//! on Cloudflare's nameservers, say) is the case
-//! [`cloudflare`](super::cloudflare) exists for.
+//! PowerDNS, Knot, CoreDNS with the `update` plugin. Built on `hickory-proto`,
+//! which is already in the dependency tree via `hickory-resolver`; notably
+//! *not* `hickory-client`, whose 0.26 line is still a pre-release. The message
+//! builders and the TSIG signer all live in `hickory-proto`, so the transport
+//! is a few lines of `tokio`.
 //!
-//! An update is a DNS packet, not an HTTP request, and two consequences are
-//! worth knowing before comparing the two providers: this one dials its
-//! configured `server` directly rather than through the generation's
-//! `dns.resolver` and `[proxy]`, and what it gets back is the update server's
-//! answer about *accepting* the record, which is why
-//! `signer.relay.dns01.propagation` exists to decide whether to wait before
-//! asking the CA to look.
+//! One update packet appends or deletes one value (RFC 2136 §2.5.1, §2.5.4),
+//! which is the by-value contract [`DnsUpdater`] asks for, with no
+//! read-modify-write and so no race between two workers sharing a name.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -31,18 +28,7 @@ use acme_proxy_core::config::Rfc2136Config;
 
 use super::DnsUpdater;
 
-/// RFC 2136 dynamic DNS update, authenticated with TSIG.
-///
-/// Built on `hickory-proto`, which is already in the dependency tree via
-/// `hickory-resolver` — the same "promote a transitive dependency to a direct
-/// edge rather than add a crate" move this project makes for `x509-parser` and
-/// `hyper`. Notably *not* `hickory-client`, whose 0.26 line is still a
-/// pre-release; the message builders and the TSIG signer needed here all live
-/// in `hickory-proto`, so the transport is a few lines of `tokio` instead.
-///
-/// Works against any authoritative server implementing RFC 2136 — BIND,
-/// PowerDNS, Knot, CoreDNS with the `update` plugin — rather than binding the
-/// server to one cloud vendor's API.
+/// RFC 2136 dynamic DNS update, authenticated with TSIG (see the module doc).
 pub struct Rfc2136Updater {
     server: SocketAddr,
     zone: Name,
@@ -116,10 +102,15 @@ impl Rfc2136Updater {
 
     /// Parses `name` and refuses it unless it lies inside the configured zone.
     ///
-    /// Delegates to [`super::check_in_zone`], the one zone test both providers
-    /// share.
+    /// The one zone test, shared by every update and by the startup check on
+    /// `challenge_alias`, so the two cannot disagree about what is inside.
     pub fn check_in_zone(&self, name: &str) -> Result<Name, String> {
         super::check_in_zone(&self.zone, name)
+    }
+
+    /// The zone every update is addressed to.
+    pub fn zone(&self) -> &Name {
+        &self.zone
     }
 
     /// One TXT record, as the update messages want it.

@@ -48,8 +48,9 @@ impl Propagation {
     /// job's lease and so the only bound on a whole attempt: a delay as long as
     /// that would have every attempt killed mid-sleep, the record never
     /// validated and the order retried until its deadline. The delay runs once
-    /// per authorization, which a startup check cannot see — the documentation
-    /// carries that half.
+    /// per order, after every record is published (`flow::answer_dns01`); what
+    /// the upstream then takes per name is what a startup check cannot see, and
+    /// the documentation carries that half.
     pub(super) fn from_config(
         cfg: &Dns01PropagationConfig,
         poll_timeout: Duration,

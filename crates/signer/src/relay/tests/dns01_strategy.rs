@@ -10,19 +10,36 @@ use acme_proxy_store::status::OrderStatus;
 struct StubUpdater {
     published: std::sync::Mutex<Vec<(String, String)>>,
     deleted: std::sync::Mutex<Vec<(String, String)>>,
+    /// Every call, in order, as `upsert <name>`, `applied <name>` or
+    /// `delete <name>` — what the multi-name tests read the sequence from.
+    events: std::sync::Mutex<Vec<String>>,
     /// When the last publish and the last retraction happened, so a test can
     /// measure what the relay did between the two.
     published_at: std::sync::Mutex<Option<std::time::Instant>>,
     deleted_at: std::sync::Mutex<Option<std::time::Instant>>,
     fail: bool,
+    /// Refuse every publish after this many have succeeded.
+    fail_after: Option<usize>,
+    /// Refuse every retraction.
+    fail_delete: bool,
+    /// Report every change as never applied.
+    fail_applied: bool,
+}
+
+impl StubUpdater {
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
 impl dns01::DnsUpdater for StubUpdater {
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
-        if self.fail {
+        let so_far = self.published.lock().unwrap().len();
+        if self.fail || self.fail_after.is_some_and(|limit| so_far >= limit) {
             return Err("no DNS for you".to_string());
         }
+        self.events.lock().unwrap().push(format!("upsert {name}"));
         self.published
             .lock()
             .unwrap()
@@ -31,11 +48,22 @@ impl dns01::DnsUpdater for StubUpdater {
         Ok(())
     }
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
+        self.events.lock().unwrap().push(format!("delete {name}"));
+        if self.fail_delete {
+            return Err("the record is stuck".to_string());
+        }
         self.deleted
             .lock()
             .unwrap()
             .push((name.to_string(), value.to_string()));
         *self.deleted_at.lock().unwrap() = Some(std::time::Instant::now());
+        Ok(())
+    }
+    async fn await_applied(&self, name: &str, _value: &str) -> Result<(), String> {
+        self.events.lock().unwrap().push(format!("applied {name}"));
+        if self.fail_applied {
+            return Err("never in sync".to_string());
+        }
         Ok(())
     }
 }
@@ -648,4 +676,259 @@ async fn bypass_prefers_a_challenge_it_could_answer() {
 
     assert_eq!(upstream.challenge_triggered(), 1);
     assert_eq!(upstream.tokenless_triggered(), 0);
+}
+
+/// An order for several names: every record is published, then every change
+/// awaited, then the one propagation wait, then the triggers — and only then
+/// the retractions. Answering name by name would interleave publish and
+/// retract and wait once per name, which with an API provider outruns
+/// `poll_timeout`.
+#[tokio::test(flavor = "multi_thread")]
+async fn dns01_publishes_every_name_before_triggering_any() {
+    let upstream = testsrv::start(Script {
+        chain: real_chain().await,
+        pose_challenge: true,
+        extra_authorizations: 2,
+        ..Script::default()
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let updater = Arc::new(StubUpdater::default());
+    let queue = test_queue(db.clone());
+    let signer = with_propagation(
+        with_updater(
+            RelaySigner::from_config(
+                &config(&upstream, &dir),
+                &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+            )
+            .unwrap(),
+            updater.clone(),
+        ),
+        propagation::Propagation::Delay(Duration::from_millis(50)),
+    );
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr_der(),
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), OrderStatus::Valid).await;
+
+    assert_eq!(upstream.challenge_triggered(), 3, "one trigger per name");
+    let names = [
+        "_acme-challenge.example.com.",
+        "_acme-challenge.name2.example.com.",
+        "_acme-challenge.name3.example.com.",
+    ];
+    let expected: Vec<String> = ["upsert", "applied", "delete"]
+        .iter()
+        .flat_map(|step| names.iter().map(move |name| format!("{step} {name}")))
+        .collect();
+    assert_eq!(updater.events(), expected);
+}
+
+/// A publish failing part-way retracts what was already published and
+/// triggers nothing: the upstream must not look at an order half of whose
+/// records do not exist.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_publish_retracts_the_records_already_published() {
+    let upstream = testsrv::start(Script {
+        pose_challenge: true,
+        extra_authorizations: 1,
+        ..Script::default()
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let updater = Arc::new(StubUpdater {
+        fail_after: Some(1),
+        ..StubUpdater::default()
+    });
+    let signer = with_updater(
+        RelaySigner::from_config(
+            &config(&upstream, &dir),
+            &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+        )
+        .unwrap(),
+        updater.clone(),
+    );
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr_der(),
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
+    assert_eq!(upstream.challenge_triggered(), 0);
+    let events = updater.events();
+    assert_eq!(
+        &events[..2],
+        [
+            "upsert _acme-challenge.example.com.",
+            "delete _acme-challenge.example.com."
+        ],
+        "{events:?}"
+    );
+}
+
+/// A rejected trigger stops the rest — once one authorization is `invalid` so
+/// is the order — and every record is still retracted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_name_stops_the_triggers_and_cleans_up_every_record() {
+    let upstream = testsrv::start(Script {
+        pose_challenge: true,
+        fail_challenge: true,
+        extra_authorizations: 1,
+        ..Script::default()
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let updater = Arc::new(StubUpdater::default());
+    let signer = with_updater(
+        RelaySigner::from_config(
+            &config(&upstream, &dir),
+            &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+        )
+        .unwrap(),
+        updater.clone(),
+    );
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr_der(),
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
+    assert_eq!(
+        upstream.challenge_triggered(),
+        1,
+        "the second is never asked"
+    );
+    let mut published = updater.published.lock().unwrap().clone();
+    let mut deleted = updater.deleted.lock().unwrap().clone();
+    published.sort();
+    deleted.sort();
+    assert_eq!(published.len(), 2);
+    assert_eq!(deleted, published);
+}
+
+/// Runs one relayed order against `script` through `updater`, and waits for
+/// the local order to reach `expected`.
+async fn run_order(script: Script, updater: Arc<StubUpdater>, expected: OrderStatus) -> Upstream {
+    let upstream = testsrv::start(Script {
+        chain: real_chain().await,
+        pose_challenge: true,
+        ..script
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let signer = with_updater(
+        RelaySigner::from_config(
+            &config(&upstream, &dir),
+            &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+        )
+        .unwrap(),
+        updater,
+    );
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr_der(),
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), expected).await;
+    upstream
+}
+
+/// An authorization the account already proved is neither published nor
+/// triggered: only the name still pending is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authorization_already_valid_is_skipped() {
+    let updater = Arc::new(StubUpdater::default());
+    let upstream = run_order(
+        Script {
+            extra_authorizations: 1,
+            prevalidated: 1,
+            ..Script::default()
+        },
+        updater.clone(),
+        OrderStatus::Valid,
+    )
+    .await;
+    assert_eq!(upstream.challenge_triggered(), 1);
+    assert_eq!(
+        updater.events(),
+        [
+            "upsert _acme-challenge.name2.example.com.",
+            "applied _acme-challenge.name2.example.com.",
+            "delete _acme-challenge.name2.example.com.",
+        ]
+    );
+}
+
+/// A record that cannot be removed is a warning, not a failed issuance: the
+/// certificate was already proved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_cleanup_does_not_fail_the_order() {
+    let updater = Arc::new(StubUpdater {
+        fail_delete: true,
+        ..StubUpdater::default()
+    });
+    run_order(Script::default(), updater.clone(), OrderStatus::Valid).await;
+    assert!(
+        updater
+            .events()
+            .contains(&"delete _acme-challenge.example.com.".to_string())
+    );
+}
+
+/// A change the provider never reports applied triggers nothing — the
+/// upstream would look at a record that may not exist — and is retracted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_never_applied_triggers_nothing_and_is_retracted() {
+    let updater = Arc::new(StubUpdater {
+        fail_applied: true,
+        ..StubUpdater::default()
+    });
+    let upstream = run_order(Script::default(), updater.clone(), OrderStatus::Invalid).await;
+    assert_eq!(upstream.challenge_triggered(), 0);
+    let events = updater.events();
+    assert_eq!(
+        &events[..3],
+        [
+            "upsert _acme-challenge.example.com.",
+            "applied _acme-challenge.example.com.",
+            "delete _acme-challenge.example.com.",
+        ],
+        "{events:?}"
+    );
 }
