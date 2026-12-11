@@ -24,6 +24,8 @@ struct StubUpdater {
     fail_delete: bool,
     /// Report every change as never applied.
     fail_applied: bool,
+    /// Never answer `await_applied`, so the attempt runs into its lease.
+    hang_applied: bool,
 }
 
 impl StubUpdater {
@@ -41,6 +43,7 @@ impl dns01::DnsUpdater for StubUpdater {
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let so_far = self.published.lock().unwrap().len();
         if self.fail || self.fail_after.is_some_and(|limit| so_far >= limit) {
+            self.events.lock().unwrap().push(format!("refused {name}"));
             return Err("no DNS for you".to_string());
         }
         self.events.lock().unwrap().push(format!("upsert {name}"));
@@ -65,6 +68,9 @@ impl dns01::DnsUpdater for StubUpdater {
     }
     async fn await_applied(&self, name: &str, _value: &str) -> Result<(), String> {
         self.events.lock().unwrap().push(format!("applied {name}"));
+        if self.hang_applied {
+            std::future::pending::<()>().await;
+        }
         if self.fail_applied {
             return Err("never in sync".to_string());
         }
@@ -732,6 +738,28 @@ async fn dns01_publishes_every_name_before_triggering_any() {
         "_acme-challenge.name2.example.com.",
         "_acme-challenge.name3.example.com.",
     ];
+    // Each name holds its own authorization's value, and exactly that value is
+    // retracted from it: a mix-up between names would pass the sequence below.
+    let mut published = updater.published.lock().unwrap().clone();
+    let mut deleted = updater.deleted.lock().unwrap().clone();
+    published.sort();
+    deleted.sort();
+    assert_eq!(deleted, published);
+    let thumbprint =
+        acme_proxy_core::jws::signature::jwk_thumbprint(signer.0.account.spki_der()).unwrap();
+    let mut expected_pairs: Vec<(String, String)> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let token = testsrv::challenge_token(index + 1);
+            (
+                name.to_string(),
+                acme_proxy_net::challenge::dns_01::expected_value(&format!("{token}.{thumbprint}")),
+            )
+        })
+        .collect();
+    expected_pairs.sort();
+    assert_eq!(published, expected_pairs);
     let expected: Vec<String> = ["upsert", "applied", "delete"]
         .iter()
         .flat_map(|step| names.iter().map(move |name| format!("{step} {name}")))
@@ -780,14 +808,83 @@ async fn a_failed_publish_retracts_the_records_already_published() {
     await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
     assert_eq!(upstream.challenge_triggered(), 0);
     let events = updater.events();
+    // The refused publish is retracted too: an API that answered an error may
+    // still have created the record.
     assert_eq!(
-        &events[..2],
+        &events[..4],
         [
             "upsert _acme-challenge.example.com.",
-            "delete _acme-challenge.example.com."
+            "refused _acme-challenge.name2.example.com.",
+            "delete _acme-challenge.example.com.",
+            "delete _acme-challenge.name2.example.com.",
         ],
         "{events:?}"
     );
+}
+
+/// The job runner's per-attempt timeout drops the attempt mid-wait, before the
+/// explicit retraction: the records are retracted all the same. Nothing else
+/// would retract them — the next attempt skips an authorization the upstream
+/// no longer holds `pending`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_cut_off_by_its_lease_still_retracts_its_records() {
+    let upstream = testsrv::start(Script {
+        pose_challenge: true,
+        extra_authorizations: 1,
+        ..Script::default()
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let updater = Arc::new(StubUpdater {
+        hang_applied: true,
+        ..StubUpdater::default()
+    });
+    let signer = with_updater(
+        RelaySigner::from_config(
+            &RelayConfig {
+                poll_timeout: acme_proxy_core::config::ConfigDuration::from_millis(300),
+                ..config(&upstream, &dir)
+            },
+            &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+        )
+        .unwrap(),
+        updater.clone(),
+    );
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr_der(),
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
+
+    // The guard hands the retraction to the runtime: it may land just after
+    // the order is marked.
+    let wanted = [
+        "delete _acme-challenge.example.com.",
+        "delete _acme-challenge.name2.example.com.",
+    ];
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = updater.events();
+        if wanted
+            .iter()
+            .all(|event| events.contains(&event.to_string()))
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{events:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(upstream.challenge_triggered(), 0);
 }
 
 /// A rejected trigger stops the rest — once one authorization is `invalid` so

@@ -25,6 +25,17 @@ use tokio::net::TcpListener;
 /// so the fetch URL has to be predictable from outside the relay.
 pub const CHALLENGE_TOKEN: &str = "upstream-token-value";
 
+/// The token of authorization `index` (counted from 1): [`CHALLENGE_TOKEN`]
+/// for the first, a token of its own for each other, so a test can tell the
+/// records of a multi-name order apart by value.
+pub fn challenge_token(index: usize) -> String {
+    if index > 1 {
+        format!("{CHALLENGE_TOKEN}-{index}")
+    } else {
+        CHALLENGE_TOKEN.to_string()
+    }
+}
+
 /// How the scripted upstream should behave for one test. Every field's
 /// default is "behave like a healthy upstream that settles immediately", so a
 /// test names only the one thing it is exercising.
@@ -564,7 +575,7 @@ async fn route(
             challenges.push(json!({
                 "type": typ,
                 "url": format!("{base}/chall/{index}"),
-                "token": CHALLENGE_TOKEN,
+                "token": challenge_token(index),
                 "status": status,
             }));
             json_response(

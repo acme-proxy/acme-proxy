@@ -487,7 +487,7 @@ async fn relay(
         let authzs = &view.authorizations;
         match &inner.strategy {
             ChallengeStrategy::Dns01(updater) => {
-                answer_dns01(inner, updater.as_ref(), authzs).await?;
+                answer_dns01(inner, updater.clone(), authzs).await?;
             }
             ChallengeStrategy::Http01(tokens) => {
                 answer_http01(inner, tokens.clone(), authzs).await?;
@@ -589,10 +589,12 @@ fn upstream_thumbprint(inner: &Inner) -> Result<String, RelayFailure> {
 ///
 /// Records sharing a name (a wildcard and its base, every name under alias
 /// mode) coexist, since every provider publishes by value. Whatever happens,
-/// every record published is retracted before this returns.
+/// every record this attempt tried to publish is retracted — through
+/// [`PublishedRecords`], so the job runner's per-attempt timeout, which drops
+/// this future mid-wait, retracts them too.
 async fn answer_dns01(
     inner: &Inner,
-    updater: &dyn dns01::DnsUpdater,
+    updater: Arc<dyn dns01::DnsUpdater>,
     authorizations: &[String],
 ) -> Result<(), RelayFailure> {
     let thumbprint = upstream_thumbprint(inner)?;
@@ -609,9 +611,14 @@ async fn answer_dns01(
         pending.push(dns01_record(inner, &thumbprint, authz_url, &authz)?);
     }
 
-    let mut published: Vec<&Dns01Record> = Vec::new();
+    let mut published = PublishedRecords::new(updater.clone());
     let mut outcome = Ok(());
     for record in &pending {
+        // Owed a retraction *before* the write: a publish that answered an
+        // error may still have landed (a timeout after the API created the
+        // record, OVH's refresh failing after its POST), and retracting a
+        // value that is not there is not an error.
+        published.add(record);
         // Retryable: a nameserver that refused an update, or was unreachable,
         // is the commonest transient failure on this path.
         if let Err(error) = updater.upsert_txt(&record.fqdn, &record.value).await {
@@ -621,21 +628,74 @@ async fn answer_dns01(
             )));
             break;
         }
-        published.push(record);
     }
 
     if outcome.is_ok() {
-        outcome = settle_and_trigger(inner, updater, &published).await;
+        outcome = settle_and_trigger(inner, updater.as_ref(), &pending).await;
     }
 
     // Cleanup is best-effort and happens whether or not validation passed: a
     // challenge record has no reason to outlive the attempt.
-    for record in &published {
-        if let Err(error) = updater.delete_txt(&record.fqdn, &record.value).await {
-            warn!(event = "signer_relay_dns_01_cleanup_failed", outcome = "failure", provider = updater.provider(), name = %record.fqdn, identifier = %record.identifier, error = %error);
+    published.retract().await;
+    outcome
+}
+
+/// The records an attempt has published, retracted when it is done with them.
+///
+/// [`answer_dns01`] retracts explicitly once the upstream has decided. `Drop`
+/// covers the path an explicit call cannot, as [`http01::PublishedToken`] does
+/// for http-01: the job runner's per-attempt timeout **drops the future
+/// mid-wait**, and the next attempt skips an authorization that is no longer
+/// `pending`, so nothing else would ever retract the record. A drop cannot
+/// await, so it hands the retraction to the runtime.
+struct PublishedRecords {
+    updater: Arc<dyn dns01::DnsUpdater>,
+    /// `(name, value, identifier)` of every record owed a retraction.
+    records: Vec<(String, String, String)>,
+}
+
+impl PublishedRecords {
+    fn new(updater: Arc<dyn dns01::DnsUpdater>) -> Self {
+        Self {
+            updater,
+            records: Vec::new(),
         }
     }
-    outcome
+
+    fn add(&mut self, record: &Dns01Record) {
+        self.records.push((
+            record.fqdn.clone(),
+            record.value.clone(),
+            record.identifier.clone(),
+        ));
+    }
+
+    /// Retracts every record now, and waits for it.
+    async fn retract(mut self) {
+        let records = std::mem::take(&mut self.records);
+        retract_records(self.updater.as_ref(), records).await;
+    }
+}
+
+impl Drop for PublishedRecords {
+    fn drop(&mut self) {
+        if self.records.is_empty() {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let updater = self.updater.clone();
+            let records = std::mem::take(&mut self.records);
+            runtime.spawn(async move { retract_records(updater.as_ref(), records).await });
+        }
+    }
+}
+
+async fn retract_records(updater: &dyn dns01::DnsUpdater, records: Vec<(String, String, String)>) {
+    for (name, value, identifier) in records {
+        if let Err(error) = updater.delete_txt(&name, &value).await {
+            warn!(event = "signer_relay_dns_01_cleanup_failed", outcome = "failure", provider = updater.provider(), name = %name, identifier = %identifier, error = %error);
+        }
+    }
 }
 
 /// Waits for every published record to be served, then triggers each
@@ -645,7 +705,7 @@ async fn answer_dns01(
 async fn settle_and_trigger(
     inner: &Inner,
     updater: &dyn dns01::DnsUpdater,
-    published: &[&Dns01Record],
+    published: &[Dns01Record],
 ) -> Result<(), RelayFailure> {
     for record in published {
         updater
@@ -751,7 +811,7 @@ fn dns01_record(
 ///   and nothing answers on the name `*.example.com`.
 /// - Retraction is backed by a `Drop` guard as well as an explicit call, because
 ///   here it *can* be — see [`http01::PublishedToken`] for the cancellation hole
-///   that closes and why the dns-01 side cannot do the same.
+///   that closes; the dns-01 side has [`PublishedRecords`] for the same.
 ///
 /// The thumbprint is **this proxy's** at the upstream, for the reason
 /// [`answer_dns01`] sets out at length: they are different accounts on

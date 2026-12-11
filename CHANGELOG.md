@@ -187,13 +187,22 @@ migrated configuration before restarting.
 
 - **A multi-name relayed order waits for propagation once**, not once per
   name: every `dns-01` record is published first, the delay runs once, then
-  each name is validated, and every record is removed afterwards. A failed publish retracts the records
-  already published.
+  each name is validated, and every record is removed afterwards. A failed
+  publish retracts the records already published. The old advice to raise
+  `signer.relay.poll_timeout` with the number of names no longer applies.
 - **ARI's `Retry-After` follows the window it is sent with** (#54): half the
   suggested window, between one minute and six hours, instead of a fixed six
   hours. A 90-day certificate still gets six hours; a 24-hour one gets about an
   hour, so a client polling at that pace lands inside a window that a six-hour
   pace would have stepped over.
+
+### Fixed
+
+- **A relayed `dns-01` record is removed when its attempt runs out of time.**
+  The job's per-attempt timeout (`signer.relay.poll_timeout`) cut the attempt
+  off before its cleanup ran, and the next attempt skipped the authorization,
+  so the TXT record stayed at the name for good. A publish that answered an
+  error is retracted too, since a provider may have written it anyway.
 
 ## [0.7.0] — 2026-10-25
 
