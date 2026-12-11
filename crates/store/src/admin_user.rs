@@ -865,6 +865,14 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    /// The stored spelling and the displayed one are the same word.
+    #[test]
+    fn a_status_displays_as_its_column_value() {
+        for status in [AdminStatus::Active, AdminStatus::Disabled] {
+            assert_eq!(status.to_string(), status.as_str());
+        }
+    }
+
     async fn db() -> Arc<Database> {
         Arc::new(Database::connect_for_test().await.unwrap())
     }

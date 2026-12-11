@@ -180,7 +180,7 @@ mod tests {
     /// happens to parse.
     #[test]
     fn the_software_variant_signs_exactly_as_the_bare_key_pair_does() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         // The same key, reached through the enum — `KeyPair` is not `Clone`, so
         // it round-trips through PEM.
         let wrapped = CaSigningKey::Software(KeyPair::from_pem(&key_pair.serialize_pem()).unwrap());
@@ -202,7 +202,7 @@ mod tests {
         let ca_cert = ca_params.self_signed(&wrapped).unwrap();
 
         let issuer = Issuer::new(ca_params, wrapped);
-        let leaf_key = KeyPair::generate().unwrap();
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let csr = CertificateParams::new(vec!["example.com".to_string()])
             .unwrap()
             .serialize_request(&leaf_key)
@@ -224,7 +224,8 @@ mod tests {
 
     #[test]
     fn debug_never_renders_key_material() {
-        let key = CaSigningKey::Software(KeyPair::generate().unwrap());
+        let key =
+            CaSigningKey::Software(KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap());
         let rendered = format!("{key:?}");
         assert!(rendered.contains("elided"), "{rendered}");
     }

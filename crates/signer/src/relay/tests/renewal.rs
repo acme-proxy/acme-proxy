@@ -143,7 +143,7 @@ async fn a_certificate_without_an_aki_yields_no_opinion() {
     let _runner = TestRunner::start(queue, &signer);
 
     // Self-signed: no Authority Key Identifier extension.
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     let der = params.self_signed(&key_pair).unwrap().der().to_vec();
 

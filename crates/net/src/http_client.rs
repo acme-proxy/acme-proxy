@@ -156,7 +156,7 @@ pub fn webpki_tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::ring_provider()))
         .with_safe_default_protocol_versions()
         .expect("ring provider supports the default protocol versions")
         .with_root_certificates(roots)
@@ -194,13 +194,13 @@ pub fn webpki_tls_config_with_ca(
     // Provider passed explicitly rather than installed as the process default:
     // `install_default` panics on a second call, which would make `cargo test`
     // depend on which tests happen to run together.
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| anyhow::anyhow!("building the TLS client configuration: {error}"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth())
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::ring_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|error| anyhow::anyhow!("building the TLS client configuration: {error}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
 }
 
 /// The transport under an outbound connection: a direct socket, or one
@@ -762,23 +762,7 @@ mod tests {
         use crate::testutil::{FakeProxy, ProxyBehaviour};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        /// Everything here targets `127.0.0.1` literally, which
-        /// [`crate::dns::connect`] short-circuits before asking a resolver —
-        /// except `resolving`, below, which is the one case that needs a name.
-        struct UnreachableResolver;
-
-        #[async_trait::async_trait]
-        impl Resolver for UnreachableResolver {
-            async fn reverse(&self, _ip: std::net::IpAddr) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-            async fn forward(&self, _name: &str) -> Result<Vec<std::net::IpAddr>, String> {
-                unreachable!("a literal 127.0.0.1 must short-circuit before this is called")
-            }
-            async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-        }
+        use crate::testutil::UnreachableResolver;
 
         /// Answers every name with loopback, for the cases that need a real
         /// hostname on the wire.
@@ -960,12 +944,12 @@ mod tests {
             // A self-signed certificate for the name the client will ask for;
             // the client validates nothing (this is the transport under test,
             // not a trust decision), so its contents do not matter.
-            let key_pair = rcgen::KeyPair::generate().unwrap();
+            let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
             let certificate = rcgen::CertificateParams::new(vec!["origin.example".to_string()])
                 .unwrap()
                 .self_signed(&key_pair)
                 .unwrap();
-            let provider = rustls::crypto::ring::default_provider();
+            let provider = crate::tls::ring_provider();
             let signing_key = provider
                 .key_provider
                 .load_private_key(

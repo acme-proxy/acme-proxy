@@ -70,8 +70,9 @@ pub(super) fn generate_ca(
     subject: &LocalCaSubjectConfig,
 ) -> anyhow::Result<(KeyPair, String)> {
     let key_pair = match key_type {
-        // rcgen's default algorithm is ECDSA P-256.
-        "ecdsa-p256" => KeyPair::generate()?,
+        // Named, never rcgen's default: 0.14.12 moved `KeyPair::generate()` to
+        // P-384 in a patch release, which would have changed the CA's curve.
+        "ecdsa-p256" => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
         other => anyhow::bail!("unsupported local_ca key_type: {other}"),
     };
 
@@ -119,7 +120,7 @@ pub(super) fn ca_subject_round_trips(ca_der: &[u8]) -> anyhow::Result<()> {
 
     // The CA's own key is not needed to see what rcgen writes: an `Issuer`
     // over a throwaway key names the CA exactly as the real one does.
-    let throwaway = KeyPair::generate()?;
+    let throwaway = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
     let issuer = Issuer::from_ca_cert_der(&ca_der.into(), &throwaway).map_err(|error| {
         anyhow::anyhow!(
             "the CA subject `{subject}` cannot be used to sign ({error}): a multi-valued \
@@ -207,5 +208,13 @@ mod tests {
             let (_, ca_pem) = generate_ca("ecdsa-p256", &subject).unwrap();
             ca_subject_round_trips(&der(&ca_pem)).unwrap();
         }
+    }
+
+    /// `ecdsa-p256` means P-256 whatever rcgen's default is: 0.14.12 changed
+    /// `KeyPair::generate()` to P-384 in a patch release.
+    #[test]
+    fn an_ecdsa_p256_ca_is_generated_on_p256() {
+        let (key_pair, _) = generate_ca("ecdsa-p256", &LocalCaSubjectConfig::default()).unwrap();
+        assert!(key_pair.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256));
     }
 }

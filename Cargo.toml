@@ -46,6 +46,8 @@ sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite", "postgres", "
 config = { version = "0.15", default-features = false, features = ["toml"] } # Configuration (TOML + env)
 uuid = { version = "1.23.4", features = ["v7", "serde"] }
 tracing = "0.1.44"
+# Test harness only: the sink logger `tests/common` installs (see `init_tracing`).
+log = { version = "0.4.35", features = ["std"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 base64 = "0.23.0"
 ring = "0.17.14"
@@ -68,7 +70,7 @@ ipnet = "2.12"  # CIDR parsing + containment for the IP allowlist / trusted prox
 regex = "1.13"  # identifier and reverse-DNS hostname allow/deny lists
 # `/metrics`: histograms and the OpenMetrics text format, with no global
 # registry (doc/src/dev/adr/0011-metrics-on-prometheus-client.md).
-prometheus-client = { version = "0.25", default-features = false }
+prometheus-client = { version = "0.26", default-features = false }
 # PTR + forward-confirmation lookups for the reverse-DNS filter, and the TXT
 # lookups of the `dns-01` challenge. Default features off: no DNSSEC/TLS
 # transports needed, just the system resolver.
@@ -107,7 +109,8 @@ clap_mangen = "0.3"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
 # Notification and page templates. `json` is the `tojson` filter a `.j2` webhook
 # body needs, auto-escaping being off there (crates/core/src/templating.rs).
-minijinja = { version = "2", features = ["json"] }
+# `serde` is the `value::Serde` wrapper every render context goes through.
+minijinja = { version = "3", features = ["serde", "json"] }
 # The web admin's LDAP / Active Directory realms. TLS on our own `ring`
 # rustls config via `set_config`, never its default builder, and no default
 # features (they are native-tls) -- see doc/src/dev/adr/0015-external-identity-providers.md.
@@ -186,6 +189,7 @@ async-trait.workspace = true
 axum.workspace = true
 hex.workspace = true
 http-body-util.workspace = true
+log.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 rustls.workspace = true

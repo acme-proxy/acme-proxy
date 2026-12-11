@@ -3950,6 +3950,52 @@ async fn the_jobs_api_lists_cancels_and_runs() {
     .await;
     assert_eq!(revived["status"], "ready");
     assert_eq!(revived["attempts"], 4);
+
+    // run-now on a ready job scheduled an hour out brings it forward.
+    let later_id = acme_proxy_store::id::mint();
+    Job::enqueue(
+        NewJob {
+            id: later_id,
+            kind: "nonce_sweep",
+            dedup_key: "later-key",
+            payload: &json!({}),
+            run_at: now_secs() + 3600,
+            deadline: None,
+            max_attempts: 5,
+        },
+        &database,
+    )
+    .await
+    .unwrap();
+    let nudged = admin_request(
+        &app,
+        Method::POST,
+        &format!("/api/jobs/{later_id}/run"),
+        Some(&session),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(nudged.status(), StatusCode::OK);
+    let run_at = Job::find_by_id(later_id, &database)
+        .await
+        .unwrap()
+        .unwrap()
+        .run_at;
+    assert!(
+        run_at <= now_secs(),
+        "run_at {run_at} was not brought forward"
+    );
+
+    // And a job that is not there is a 404, not a conflict.
+    let missing = admin_request(
+        &app,
+        Method::POST,
+        &format!("/api/jobs/{}/run", acme_proxy_store::id::mint()),
+        Some(&session),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
 /// `GET /api/upstream-orders` lists and resolves one row; every mutating verb

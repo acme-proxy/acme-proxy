@@ -125,32 +125,50 @@ use serde_json::{Value, json};
 use simple_asn1::ASN1Block;
 use tower::ServiceExt;
 
-/// Installs a `tracing` subscriber once per test binary.
+/// Installs a sink `log` logger once per test binary, so every event's fields
+/// are evaluated and formatted.
 ///
-/// Without a subscriber, `LevelFilter::current()` is `OFF` and `tracing`'s
-/// `event!` short-circuits before evaluating its field expressions — they sit
-/// inside its `if enabled` block. So every `error = %error` / `id = ?id` in the
-/// server runs its `Display`/`Debug` impl for the first time *in production*.
+/// With nothing installed, `tracing`'s `event!` short-circuits before evaluating
+/// its field expressions, so every `error = %error` / `id = ?id` in the server
+/// would run its `Display`/`Debug` impl for the first time *in production*.
 /// This makes the suite exercise them instead, which is what would catch a
 /// field expression that panics or is accidentally expensive.
 ///
-/// Output goes to a sink: the point is to run the formatting, not to print it.
-/// `try_init` (not `init`) because each `tests/*.rs` is its own binary but a
-/// binary may call this from several tests at once.
+/// **A `log` logger, not a `tracing` subscriber, and that is load-bearing for
+/// the coverage floor.** `sqlx` and `axum`'s `tower-log` turn on `tracing`'s
+/// `log` feature, so every macro also expands a second copy of its fields for
+/// the `log` fallback, taken only while no `tracing` dispatcher has been set.
+/// Since rustc 1.100, `llvm-cov` reports each field line from that copy: under a
+/// subscriber the event runs, yet its field lines read 0 hits (about 1,000
+/// lines across the workspace). Under a logger the fallback copy is the one that
+/// runs. `capture_request_span`'s scoped subscriber marks a dispatcher as set for
+/// the rest of its process, which costs only that binary's fallback hits.
 ///
-/// Note this is *not* a coverage lever, though it looks like one: measured
-/// before and after, it moved the line total by 0.03 points. Handlers carrying
-/// `#[instrument]` report oddly under `llvm-cov` for an unrelated reason — the
-/// attribute moves the body into a generated `async` block, so the visible
-/// signature lines read as 0 hits and the body lines carry no region at all,
-/// however thoroughly the handler is tested.
+/// Output goes to a sink: the point is to run the formatting, not to print it.
+/// `Once` because each `tests/*.rs` is its own binary but a binary may call this
+/// from several tests at once.
+///
+/// `#[instrument]` handlers still report oddly under `llvm-cov`, for an
+/// unrelated reason: the attribute moves the body into a generated `async`
+/// block, so the visible signature lines read as 0 hits and the body lines
+/// carry no region at all, however thoroughly the handler is tested.
 fn init_tracing() {
+    struct Sink;
+    impl log::Log for Sink {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            std::io::Write::write_fmt(&mut std::io::sink(), *record.args()).unwrap();
+        }
+        fn flush(&self) {}
+    }
+
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let _ = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(std::io::sink)
-            .try_init();
+        if log::set_boxed_logger(Box::new(Sink)).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
     });
 }
 
@@ -168,7 +186,7 @@ pub fn make_csr(dns: &str) -> String {
 /// setting a common name, the other not) and then tests two different things
 /// while reading as though it tests one.
 pub fn make_csr_for(names: &[&str]) -> String {
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(
         names
             .iter()
@@ -183,7 +201,7 @@ pub fn make_csr_for(names: &[&str]) -> String {
 /// Like [`make_csr`], but with extra subject alternative names appended — so a
 /// test can build the CSR that smuggles an IP address alongside its DNS name.
 pub fn make_csr_with_sans(dns: &str, extra: Vec<rcgen::SanType>) -> String {
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec![dns.to_string()]).unwrap();
     params.subject_alt_names.extend(extra);
     let csr = params.serialize_request(&key_pair).unwrap();

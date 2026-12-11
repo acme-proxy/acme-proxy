@@ -406,7 +406,7 @@ async fn real_chain() -> String {
         ),
     )
     .unwrap();
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     let csr = params.serialize_request(&key_pair).unwrap();
     match ca
@@ -454,13 +454,13 @@ async fn ready_order(database: Arc<Database>) -> Order {
 /// from. `LocalCa`'s own leaves have no AKI (it never enables the
 /// extension), so they cannot stand in here.
 fn ca_signed_leaf_with_aki() -> Vec<u8> {
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut ca_params = rcgen::CertificateParams::new(vec!["ca.example".to_string()]).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
     let ca_pem = ca_params.self_signed(&ca_key).unwrap().pem();
     let issuer = rcgen::Issuer::from_ca_cert_pem(&ca_pem, ca_key).unwrap();
 
-    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut leaf_params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     leaf_params.use_authority_key_identifier_extension = true;
     leaf_params
@@ -471,7 +471,7 @@ fn ca_signed_leaf_with_aki() -> Vec<u8> {
 }
 
 fn csr_der() -> Vec<u8> {
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
     params.serialize_request(&key_pair).unwrap().der().to_vec()
 }

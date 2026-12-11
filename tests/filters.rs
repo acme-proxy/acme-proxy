@@ -834,7 +834,7 @@ async fn a_csr_hiding_a_denied_name_in_the_common_name_is_rejected() {
     let signer = EcSigner::new();
     let (account_url, finalize_url) = ready_order(&app, &signer, "host.example.com").await;
 
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec!["host.example.com".to_string()]).unwrap();
     params
         .distinguished_name
@@ -874,7 +874,7 @@ async fn a_denied_common_name_label_is_still_refused_by_the_filter() {
     let signer = EcSigner::new();
     let (account_url, finalize_url) = ready_order(&app, &signer, "host.example.com").await;
 
-    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(vec!["host.example.com".to_string()]).unwrap();
     params
         .distinguished_name

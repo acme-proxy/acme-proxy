@@ -138,7 +138,7 @@ impl ServerCertVerifier for AcceptAnyServerCert {
 /// server — use [`crate::http_client::webpki_tls_config`] instead. `pub` only
 /// because `tests/reload.rs` links against this crate from outside it.
 pub fn accept_any_client_config(alpn: &[&[u8]]) -> anyhow::Result<Arc<ClientConfig>> {
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = crate::tls::ring_provider();
     let schemes = provider
         .signature_verification_algorithms
         .supported_schemes();
@@ -396,7 +396,6 @@ pub(crate) fn verify_acme_identifier(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::Resolver;
     use rcgen::{CertificateParams, CustomExtension, KeyPair, SanType};
 
     const KEY_AUTH: &str = "token-value.thumbprint-value";
@@ -406,7 +405,7 @@ mod tests {
     /// `digest_of` lets a test sign the digest of *something else*, and
     /// `critical` lets it drop the criticality RFC 8737 requires.
     fn responder_cert(sans: Vec<SanType>, digest_of: &str, critical: bool) -> Vec<u8> {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.subject_alt_names = sans;
 
@@ -512,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_certificate_without_the_extension_is_refused() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.subject_alt_names = vec![dns_san("example.com")];
         let der = params
@@ -577,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_certificate_with_no_subject_alternative_name_is_refused() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let der = CertificateParams::default()
             .self_signed(&key_pair)
             .unwrap()
@@ -588,6 +587,35 @@ mod tests {
             verify_acme_identifier(&der, "example.com", KEY_AUTH),
             Err(ChallengeError::IncorrectResponse(detail))
                 if detail.contains("no subject alternative name")
+        ));
+    }
+
+    /// Two acmeIdentifier extensions leave no single digest to check: which one
+    /// a verifier reads would decide the verdict, so the certificate is refused.
+    #[test]
+    fn a_duplicated_acme_identifier_extension_is_refused() {
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut params = CertificateParams::default();
+        params.subject_alt_names = vec![dns_san("example.com")];
+        let digest_of = |text: &str| {
+            let mut value = vec![0x04, 0x20];
+            value.extend_from_slice(digest::digest(&digest::SHA256, text.as_bytes()).as_ref());
+            let mut extension = CustomExtension::from_oid_content(ACME_IDENTIFIER_OID, value);
+            extension.set_criticality(true);
+            extension
+        };
+        params.custom_extensions = vec![digest_of(KEY_AUTH), digest_of("something-else")];
+        let der = params
+            .self_signed(&key_pair)
+            .unwrap()
+            .der()
+            .as_ref()
+            .to_vec();
+
+        assert!(matches!(
+            verify_acme_identifier(&der, "example.com", KEY_AUTH),
+            Err(ChallengeError::IncorrectResponse(detail))
+                if detail.contains("malformed acmeIdentifier extension")
         ));
     }
 
@@ -657,22 +685,7 @@ mod tests {
         use tokio::net::TcpListener;
         use tokio_rustls::TlsAcceptor;
 
-        /// Every test here targets `127.0.0.1` literally, so `dns::connect`
-        /// short-circuits before ever asking a resolver anything.
-        struct UnreachableResolver;
-
-        #[async_trait]
-        impl Resolver for UnreachableResolver {
-            async fn reverse(&self, _ip: std::net::IpAddr) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-            async fn forward(&self, _name: &str) -> Result<Vec<std::net::IpAddr>, String> {
-                unreachable!("a literal 127.0.0.1 must short-circuit before this is called")
-            }
-            async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-        }
+        use crate::testutil::UnreachableResolver;
 
         fn probe() -> RustlsProbe {
             RustlsProbe::new(crate::testutil::outbound_with(Arc::new(
@@ -704,7 +717,7 @@ mod tests {
             key: PrivateKeyDer<'static>,
             alpn: &[&[u8]],
         ) -> SocketAddr {
-            let provider = rustls::crypto::ring::default_provider();
+            let provider = crate::tls::ring_provider();
             // `CertifiedKey::from_der` re-parses the certificate to check the
             // key matches, and trips on the critical extension exactly as
             // `with_single_cert` does. `new` takes an already-loaded key and
@@ -736,7 +749,7 @@ mod tests {
         /// A responder certificate plus its private key, the way a real client
         /// would present them.
         fn responder(identifier: &str, key_auth: &str) -> (Vec<u8>, PrivateKeyDer<'static>) {
-            let key_pair = KeyPair::generate().unwrap();
+            let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
             let key = PrivateKeyDer::try_from(key_pair.serialize_der()).unwrap();
 
             let mut params = CertificateParams::default();
@@ -843,7 +856,7 @@ mod tests {
     /// past it would be comparing arbitrary bytes to a SHA-256 digest.
     #[test]
     fn an_extension_that_is_not_a_32_octet_octet_string_is_refused() {
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.subject_alt_names = vec![dns_san("example.com")];
 

@@ -260,21 +260,24 @@ mod tests {
     /// otherwise never match, because the pieces arrive separately.
     #[test]
     fn txt_character_strings_are_concatenated() {
-        let single = TXT::new(vec!["one-piece".to_string()]);
+        let single = TXT::try_new(["one-piece"].iter().map(|s| s.as_bytes())).unwrap();
         assert_eq!(join_character_strings(&single), "one-piece");
 
-        let split = TXT::new(vec!["first".to_string(), "second".to_string()]);
+        let split = TXT::try_new(["first", "second"].iter().map(|s| s.as_bytes())).unwrap();
         assert_eq!(join_character_strings(&split), "firstsecond");
 
         // A record with no strings at all is the empty value, not a panic.
-        assert_eq!(join_character_strings(&TXT::new(vec![])), "");
+        assert_eq!(
+            join_character_strings(&TXT::try_new(std::iter::empty::<&[u8]>()).unwrap()),
+            ""
+        );
     }
 
     /// Non-UTF-8 in a TXT record is not a `dns-01` response; it must produce a
     /// value that simply fails the comparison rather than an error.
     #[test]
     fn non_utf8_txt_data_is_lossy_rather_than_fatal() {
-        let raw = TXT::from_bytes(vec![&[0xff, 0xfe]]);
+        let raw = TXT::try_new([&[0xff_u8, 0xfe][..]].into_iter()).unwrap();
         let joined = join_character_strings(&raw);
         assert!(!joined.is_empty());
         assert_ne!(joined, "expected-digest");
@@ -301,22 +304,7 @@ mod tests {
         assert!(HickoryResolver::from_address_uncached(addr).is_ok());
     }
 
-    /// A resolver that must never be asked anything — `connect` on a literal
-    /// IP should not need one.
-    struct UnreachableResolver;
-
-    #[async_trait]
-    impl Resolver for UnreachableResolver {
-        async fn reverse(&self, _ip: IpAddr) -> Result<Vec<String>, String> {
-            unreachable!("connect never looks up PTR records")
-        }
-        async fn forward(&self, _name: &str) -> Result<Vec<IpAddr>, String> {
-            unreachable!("a literal IP must short-circuit before this is called")
-        }
-        async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-            unreachable!("connect never looks up TXT records")
-        }
-    }
+    use crate::testutil::UnreachableResolver;
 
     #[tokio::test]
     async fn connect_short_circuits_a_literal_ip() {
@@ -532,7 +520,7 @@ mod tests {
             let addr = spawn(vec![(
                 "_acme-challenge.example.com.",
                 RecordType::TXT,
-                RData::TXT(TXT::new(vec!["first".to_string(), "second".to_string()])),
+                RData::TXT(TXT::try_new(["first", "second"].iter().map(|s| s.as_bytes())).unwrap()),
             )])
             .await;
 

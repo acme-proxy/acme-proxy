@@ -41,10 +41,10 @@
 //! - `status` is an HTTP status code, and `reason` an ACME problem type this
 //!   crate itself chose.
 //!
-//! `prometheus-client` writes a label value verbatim, so [`escape_label`] is
-//! applied here to every value on its way in. Nothing that reaches it can
-//! currently contain a quote or a newline; it is there for a format where
-//! getting it wrong produces a scrape the collector rejects wholesale.
+//! Label values go in raw: `prometheus-client` escapes backslash, double quote
+//! and newline itself (since 0.25.2), so nothing here may escape them again.
+//! Doing both writes four backslashes for one, a series whose label no longer
+//! reads back as the value it names. `label_values_are_escaped_once` pins it.
 //!
 //! ## Counters survive a reload
 //!
@@ -197,8 +197,8 @@ impl Metrics {
     /// `route` must already be a matched pattern or [`ROUTE_UNMATCHED`]; see the
     /// cardinality note on this module.
     pub fn record_request(&self, profile: &str, route: &str, status: u16, elapsed: Duration) {
-        let profile = escape_label(profile);
-        let route = escape_label(route);
+        let profile = profile.to_string();
+        let route = route.to_string();
         self.request_duration
             .get_or_create(&RouteLabels {
                 profile: profile.clone(),
@@ -228,17 +228,17 @@ impl Metrics {
             AuditEvent::CertificateIssued => {
                 self.certificates_issued
                     .get_or_create(&ProfileLabels {
-                        profile: escape_label(&record.profile),
+                        profile: record.profile.clone(),
                     })
                     .inc();
             }
             AuditEvent::CertificateIssueFailed => {
                 self.certificate_issue_failures
                     .get_or_create(&FailureLabels {
-                        profile: escape_label(&record.profile),
+                        profile: record.profile.clone(),
                         // An ACME problem type this crate chose (`badCSR`,
                         // `serverInternal`), not text from the request.
-                        reason: escape_label(record.reason.as_deref().unwrap_or("unknown")),
+                        reason: record.reason.as_deref().unwrap_or("unknown").to_string(),
                     })
                     .inc();
             }
@@ -254,7 +254,7 @@ impl Metrics {
     pub fn observe_issuance(&self, profile: &str, elapsed: Duration) {
         self.certificate_issue_duration
             .get_or_create(&ProfileLabels {
-                profile: escape_label(profile),
+                profile: profile.to_string(),
             })
             .observe(elapsed.as_secs_f64());
     }
@@ -280,7 +280,7 @@ impl Metrics {
     pub fn render(&self) -> String {
         let mut registry = Registry::with_prefix_and_labels(
             "acme_proxy",
-            std::iter::once((Cow::Borrowed("role"), Cow::Owned(escape_label(&self.roles)))),
+            std::iter::once((Cow::Borrowed("role"), Cow::Owned(self.roles.clone()))),
         );
         registry.register(
             "requests",
@@ -367,26 +367,6 @@ impl Collector for PoolConnections {
         }
         Ok(())
     }
-}
-
-/// Escapes a label value for the text exposition format.
-///
-/// The format defines exactly three escapes — backslash, double quote and
-/// newline — and a collector rejects the *whole* scrape when one is missing, so
-/// a single stray character would take out every metric rather than one series.
-/// `prometheus-client` writes values as given, so this is applied to each one
-/// before it becomes a label.
-fn escape_label(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 /// Splits a matched route pattern into its `(profile, route)` labels.
@@ -673,14 +653,20 @@ mod tests {
         }
     }
 
-    /// The three escapes the format defines. Nothing reaching a label can carry
-    /// one today; a scrape a collector rejects wholesale is the cost of that
-    /// stopping being true unnoticed.
-    #[test]
-    fn label_values_are_escaped() {
-        assert_eq!(escape_label("plain"), "plain");
-        assert_eq!(escape_label(r#"a"b"#), r#"a\"b"#);
-        assert_eq!(escape_label(r"a\b"), r"a\\b");
-        assert_eq!(escape_label("a\nb"), r"a\nb");
+    /// The three escapes the format defines, applied exactly once. The library
+    /// escapes; this module once did too, and a backslash came out as four.
+    /// Nothing reaching a label carries one today; a scrape a collector rejects
+    /// wholesale is the cost of that stopping being true unnoticed.
+    #[tokio::test]
+    async fn label_values_are_escaped_once() {
+        let metrics = metrics().await;
+        metrics.record_request("a\\b\"c\nd", "/newOrder", 201, Duration::from_millis(1));
+
+        let rendered = metrics.render();
+
+        assert!(
+            rendered.contains(r#"profile="a\\b\"c\nd",route="/newOrder""#),
+            "{rendered}"
+        );
     }
 }

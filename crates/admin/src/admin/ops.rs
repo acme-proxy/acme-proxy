@@ -1910,7 +1910,7 @@ mod tests {
         .await
         .unwrap();
 
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         let csr = params.serialize_request(&key_pair).unwrap();
         let chain = match signer
@@ -2688,6 +2688,142 @@ mod tests {
                 .unwrap(),
             CancelJobOutcome::NotCancellable(s) if s == "done"
         ));
+    }
+
+    /// An in-flight `signer_issue` job: the order was claimed (`processing`)
+    /// with this row, so cancelling it must settle the order `invalid` rather
+    /// than leave it `processing` until it expires.
+    #[tokio::test]
+    async fn cancel_job_on_a_ready_issue_job_marks_its_processing_order_invalid() {
+        let db = db().await;
+        let acct = account_id(&db).await;
+        let order = Order::create(
+            "default",
+            acct,
+            vec![Identifier::dns("issue.example.com")],
+            now_secs() + 3600,
+            None,
+            None,
+            &db,
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE orders SET status = 'processing' WHERE id = ?;")
+            .bind(order.id)
+            .execute(db.raw_pool())
+            .await
+            .unwrap();
+        let id = acme_proxy_store::id::mint();
+        Job::enqueue(
+            NewJob {
+                id,
+                kind: acme_proxy_protocol::acme::issue::SIGNER_ISSUE_KIND,
+                dedup_key: &order.id.to_string(),
+                payload: &serde_json::json!({}),
+                run_at: now_secs() + 3600,
+                deadline: None,
+                max_attempts: 5,
+            },
+            &db,
+        )
+        .await
+        .unwrap();
+
+        let outcome = cancel_job(
+            id.to_string().as_str(),
+            cli_actor(),
+            ClientContext::default(),
+            &acme_proxy_jobs::auditor::Auditor::offline(db.clone()),
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        let CancelJobOutcome::CancelledAndOrderAbandoned { order_id, .. } = outcome else {
+            panic!("expected CancelledAndOrderAbandoned, got {outcome:?}");
+        };
+        assert_eq!(order_id, order.id.to_string());
+        let reloaded = Order::find_by_id(order.id.to_string().as_str(), &db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.status.as_str(), "invalid");
+        let rows = audit_rows(&db).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event, "certificate_issue_failed");
+    }
+
+    /// The prompt names what goes with the job: a ready relay job takes its
+    /// order, a plain kind says only its kind. Declining leaves both alone.
+    #[tokio::test]
+    async fn confirm_cancel_job_prompts_name_the_order_for_a_relay_job() {
+        let db = db().await;
+        let (order, relay) = relay_job(&db).await;
+        let plain = {
+            let id = acme_proxy_store::id::mint();
+            Job::enqueue(
+                NewJob {
+                    id,
+                    kind: "notify_send",
+                    dedup_key: "plain",
+                    payload: &serde_json::json!({}),
+                    run_at: now_secs() + 3600,
+                    deadline: None,
+                    max_attempts: 5,
+                },
+                &db,
+            )
+            .await
+            .unwrap();
+            id
+        };
+
+        for id in [relay.id, plain] {
+            let mut reader = b"n\n".as_slice();
+            assert!(
+                confirm_cancel_job(
+                    id.to_string().as_str(),
+                    false,
+                    &mut reader,
+                    cli_actor(),
+                    ClientContext::default(),
+                    &acme_proxy_jobs::auditor::Auditor::offline(db.clone()),
+                    db.clone(),
+                )
+                .await
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(
+                Job::find_by_id(id, &db).await.unwrap().unwrap().status,
+                "ready"
+            );
+        }
+        let reloaded = Order::find_by_id(order.id.to_string().as_str(), &db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(reloaded.status.as_str(), "invalid");
+    }
+
+    /// Junk and an unknown id are both `NotFound`, answered before any prompt.
+    #[tokio::test]
+    async fn confirm_cancel_job_answers_not_found_without_prompting() {
+        let db = db().await;
+        for id in ["nope".to_string(), acme_proxy_store::id::mint().to_string()] {
+            let mut reader = b"".as_slice();
+            let outcome = confirm_cancel_job(
+                &id,
+                false,
+                &mut reader,
+                cli_actor(),
+                ClientContext::default(),
+                &acme_proxy_jobs::auditor::Auditor::offline(db.clone()),
+                db.clone(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(outcome, Some(CancelJobOutcome::NotFound)));
+        }
     }
 
     #[tokio::test]

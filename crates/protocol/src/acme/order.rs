@@ -1152,7 +1152,7 @@ pub(crate) mod tests {
     /// be computed from it.
     pub(crate) async fn account(database: &Arc<Database>) -> Account {
         use rcgen::PublicKeyData;
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         Account::find_or_create(
             "default",
             &key.subject_public_key_info(),
@@ -1889,7 +1889,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap()
         );
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let csr = rcgen::CertificateParams::new(vec!["a.example.com".to_string()])
             .unwrap()
             .serialize_request(&key)

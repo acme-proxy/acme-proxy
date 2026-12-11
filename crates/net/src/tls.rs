@@ -59,6 +59,23 @@ const SELF_SIGNED_VALIDITY_DAYS: i64 = 3653;
 /// this server and a client — as in `signer::local_ca`.
 const CLOCK_SKEW_ALLOWANCE: time::Duration = time::Duration::hours(1);
 
+/// The `ring` crypto provider, the one every rustls configuration in the
+/// workspace is built on: the listeners here, the outbound HTTP client, the
+/// `tls-alpn-01` validator, IPAM, LDAP.
+///
+/// rustls 0.23.48 deprecates `crypto::ring::default_provider` because `ring`
+/// has no ML-KEM, so it cannot offer post-quantum (hybrid `X25519MLKEM768`) key
+/// exchange. The provider itself is unchanged and supported; the only
+/// post-quantum path is `aws-lc-rs`, which ADR 0009
+/// (`doc/src/dev/adr/0009-dependency-policy.md`) refuses. This is the one place
+/// that deprecation is allowed, so moving off `ring` is a change to this
+/// function and that ADR, not a hunt through call sites.
+#[must_use]
+pub fn ring_provider() -> rustls::crypto::CryptoProvider {
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider()
+}
+
 /// Builds the TLS acceptor for the ACME listener, or `None` when HTTPS is
 /// disabled. Called once at startup, so it may fail fast (the caller exits).
 ///
@@ -161,7 +178,7 @@ fn acceptor_from(
     let chain = pemfile::read_certificates(cert_path)?;
     let key = pemfile::read_private_key(key_path)?;
 
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = ring_provider();
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|error| anyhow::anyhow!("building the TLS server configuration: {error}"))?
@@ -202,7 +219,7 @@ fn generate_self_signed(base_url: &str) -> anyhow::Result<(String, String)> {
         Host::Ipv6(address) => address.to_string(),
     };
 
-    let key_pair = KeyPair::generate()?;
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
     // `new` turns anything that parses as an IP into an `IpAddress` SAN and
     // everything else into a `DnsName` one, which is exactly the split we want.
     let mut params = CertificateParams::new(vec![host.clone()])?;

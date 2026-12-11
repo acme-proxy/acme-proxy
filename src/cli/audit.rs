@@ -377,4 +377,38 @@ mod tests {
             ALL_AUDIT_EVENTS.len() as i64
         );
     }
+
+    /// A prune that removed something leaves exactly one row saying so, written
+    /// after the sweep so the sweep cannot take it.
+    #[tokio::test]
+    async fn a_prune_that_removes_rows_records_itself() {
+        let db = db_with_rows().await;
+        sqlx::query("UPDATE audit_log SET created_at = 0;")
+            .execute(db.raw_pool())
+            .await
+            .unwrap();
+
+        let mut reader: &[u8] = &[];
+        run_audit_command(
+            AuditCommand::Cleanup { older_than: 1 },
+            true,
+            Palette::plain(),
+            &mut reader,
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        let (left, _) = AuditEntry::search(
+            &acme_proxy_store::audit::AuditQuery {
+                limit: 10,
+                ..Default::default()
+            },
+            &db,
+        )
+        .await
+        .unwrap();
+        assert_eq!(left.len(), 1, "only the prune's own row is left");
+        assert_eq!(left[0].event, "audit_pruned");
+        assert_eq!(left[0].actor_kind, "cli");
+    }
 }

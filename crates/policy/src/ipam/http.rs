@@ -317,7 +317,7 @@ pub(crate) mod testing {
             }
         }
 
-        let key_pair = KeyPair::generate().unwrap();
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let key = PrivateKeyDer::try_from(key_pair.serialize_der()).unwrap();
         let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();
@@ -328,7 +328,7 @@ pub(crate) mod testing {
             .as_ref()
             .to_vec();
 
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = acme_proxy_net::tls::ring_provider();
         let signing_key = provider.key_provider.load_private_key(key).unwrap();
         let certified = CertifiedKey::new(vec![CertificateDer::from(der)], signing_key);
         let config = ServerConfig::builder_with_provider(Arc::new(provider))

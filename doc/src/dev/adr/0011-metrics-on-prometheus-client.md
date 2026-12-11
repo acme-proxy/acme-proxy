@@ -40,8 +40,9 @@ Apache-2.0 OR MIT.
 - **The output is OpenMetrics**, the library's only text format. Series names
   are unchanged; a counter's `# TYPE` line drops `_total`, and the body ends
   with `# EOF`.
-- **Label values are escaped before they reach the library**, which writes them
-  verbatim.
+- **Label values reach the library raw**, and it escapes them (since 0.25.2).
+  Before that release this module escaped them itself; doing both escapes
+  twice.
 - **Two histograms**: request latency by profile and route, and issuance latency
   (finalize accepted to certificate stored) by profile. Neither carries `status`
   or `reason`, since a histogram multiplies every label by its buckets.

@@ -759,7 +759,10 @@ async fn a_generation_registers_the_sweeps_its_configuration_asks_for() {
         let config = Arc::new(config);
         let database = Arc::new(Database::connect_in_memory().await.unwrap());
         let queue = acme_proxy_jobs::jobs::JobQueue::new(database.clone(), &config.jobs);
-        let resolved = config.resolve_profiles().unwrap();
+        // The expiry digest rides on the same switch: registered only when a
+        // profile asks for one.
+        let mut resolved = config.resolve_profiles().unwrap();
+        resolved[0].sections.notify.expiry.lead_days = retention_days;
         let (assembly, parts) = Assembly::new(
             RoleSet::default(),
             &resolved,
@@ -778,6 +781,11 @@ async fn a_generation_registers_the_sweeps_its_configuration_asks_for() {
         )
         .unwrap();
         let kinds = generation.job_registry.kinds();
+        assert_eq!(
+            kinds.contains(&acme_proxy_jobs::notify::expiry::EXPIRY_JOB_KIND),
+            retention_days > 0,
+            "the expiry digest with lead_days = {retention_days}: {kinds:?}"
+        );
 
         let nonces = SweepJob::nonces(database.clone(), Duration::from_secs(60)).kind();
         let audit = SweepJob::audit(database.clone(), 1).kind();

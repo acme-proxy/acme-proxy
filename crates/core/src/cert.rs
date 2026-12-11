@@ -237,7 +237,7 @@ mod tests {
     use super::*;
 
     fn make_cert(name: &str) -> rcgen::Certificate {
-        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let params = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap();
         params.self_signed(&key_pair).unwrap()
     }
@@ -297,13 +297,13 @@ mod tests {
     /// `local_ca::tests::an_issued_leaf_carries_the_cas_key_identifier` is what
     /// pins that.
     fn ca_signed_leaf_with_aki() -> Vec<u8> {
-        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut ca_params = rcgen::CertificateParams::new(vec!["ca.example".to_string()]).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
         let ca_pem = ca_params.self_signed(&ca_key).unwrap().pem();
         let issuer = rcgen::Issuer::from_ca_cert_pem(&ca_pem, ca_key).unwrap();
 
-        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut leaf_params =
             rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         leaf_params.use_authority_key_identifier_extension = true;
