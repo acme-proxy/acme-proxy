@@ -696,9 +696,12 @@ zone = ""                           # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__
 tsig_key_name = ""                  # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME
 # SENSITIVE — but unlike the EAB credential this one is long-lived, since every
 # update needs it, so it legitimately lives in configuration. Prefer the
-# environment variable to a file on disk. Standard base64, as `dnssec-keygen`
-# and BIND emit it — note this is NOT base64url, unlike the EAB secret.
+# environment variable or tsig_key_secret_file to writing it here. Standard
+# base64, as `dnssec-keygen` and BIND emit it — note this is NOT base64url,
+# unlike the EAB secret.
 tsig_key_secret = ""                # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET
+# A file holding the secret instead; wins over tsig_key_secret when set.
+tsig_key_secret_file = ""           # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE
 # hmac-sha256 (default), hmac-sha384 or hmac-sha512. HMAC-MD5 is deliberately
 # not offered.
 tsig_algorithm = "hmac-sha256"      # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM

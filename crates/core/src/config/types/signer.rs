@@ -252,8 +252,9 @@ pub struct Rfc2136Config {
     pub tsig_key_name: String,
     /// Base64 TSIG secret. Unlike the EAB secret this *is* long-lived — every
     /// update needs it — so it legitimately lives in configuration; prefer the
-    /// environment variable over a file on disk.
+    /// environment variable, or `tsig_key_secret_file`, which wins when set.
     pub tsig_key_secret: String,
+    pub tsig_key_secret_file: String,
     pub tsig_algorithm: String,
 }
 /// The `script` DNS provider: an operator script publishes and retracts the

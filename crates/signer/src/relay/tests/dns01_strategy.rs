@@ -265,6 +265,7 @@ fn aliased_config(upstream: &Upstream, dir: &TempDir, zone: &str, alias: &str) -
         zone: zone.to_string(),
         tsig_key_name: "acme-key.".to_string(),
         tsig_key_secret: BASE64_STANDARD.encode(b"0123456789abcdef0123456789abcdef"),
+        tsig_key_secret_file: String::new(),
         tsig_algorithm: "hmac-sha256".to_string(),
     };
     cfg

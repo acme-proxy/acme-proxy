@@ -80,8 +80,13 @@ impl Rfc2136Updater {
         // TSIG secrets are conventionally handed out as standard base64 (that
         // is what `dnssec-keygen` and every BIND config use), unlike the EAB
         // secret's base64url.
+        let encoded = acme_proxy_core::config::read_secret(
+            &cfg.tsig_key_secret,
+            &cfg.tsig_key_secret_file,
+            "signer.relay.dns01.rfc2136.tsig_key_secret_file",
+        )?;
         let secret = BASE64_STANDARD
-            .decode(cfg.tsig_key_secret.trim())
+            .decode(encoded.trim())
             .map_err(|error| anyhow::anyhow!("rfc2136.tsig_key_secret is not base64: {error}"))?;
         if secret.is_empty() {
             anyhow::bail!("signer.relay.dns01.rfc2136.tsig_key_secret is empty");
@@ -330,8 +335,32 @@ mod tests {
             zone: "example.org.".to_string(),
             tsig_key_name: "acme-key.".to_string(),
             tsig_key_secret: BASE64_STANDARD.encode(b"0123456789abcdef0123456789abcdef"),
+            tsig_key_secret_file: String::new(),
             tsig_algorithm: "hmac-sha256".to_string(),
         }
+    }
+
+    /// The secret can come from a file, which wins and is trimmed of its
+    /// newline; an unreadable one is refused by its key's name.
+    #[test]
+    fn the_tsig_secret_can_come_from_a_file() {
+        use base64::prelude::*;
+        let dir = acme_proxy_core::testutil::TempDir::new("rfc2136-secret");
+        let path = dir.path().join("tsig.secret");
+        let from_file = BASE64_STANDARD.encode(b"another-secret-from-the-file");
+        std::fs::write(&path, format!("{from_file}\n")).unwrap();
+
+        let mut cfg = config();
+        cfg.tsig_key_secret = "!!!not base64, and ignored!!!".to_string();
+        cfg.tsig_key_secret_file = path.to_str().unwrap().to_string();
+        assert!(Rfc2136Updater::from_config(&cfg).is_ok());
+
+        cfg.tsig_key_secret_file = "/nonexistent/tsig.secret".to_string();
+        let error = Rfc2136Updater::from_config(&cfg).err().unwrap().to_string();
+        assert!(
+            error.starts_with("signer.relay.dns01.rfc2136.tsig_key_secret_file"),
+            "{error}"
+        );
     }
 
     #[test]

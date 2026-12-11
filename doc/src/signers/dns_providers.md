@@ -83,8 +83,12 @@ Name of the TSIG key the update is signed with.
 The TSIG shared secret, in **standard** base64 — note this differs from EAB
 secrets, which are base64url. A value that is not valid base64 is a **startup
 error**, not a runtime one. This key is legitimately long-lived, so unlike a
-one-shot EAB credential it belongs in configuration; still prefer the
-environment variable over a file on disk.
+one-shot EAB credential it belongs in configuration; still keep it out of
+`config.toml`, in the environment variable or `tsig_key_secret_file`.
+
+**`tsig_key_secret_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE`*
+A file holding the TSIG secret, in the same standard base64; wins over
+`tsig_key_secret`.
 
 **`tsig_algorithm`** (`String`) — *Default: `""` (read as `hmac-sha256`) | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM`*
 The TSIG algorithm: `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Must match

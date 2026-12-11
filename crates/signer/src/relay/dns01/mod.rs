@@ -507,6 +507,7 @@ mod tests {
             zone: zone.clone(),
             tsig_key_name: "k.".into(),
             tsig_key_secret: BASE64_STANDARD.encode(b"0123456789abcdef"),
+            tsig_key_secret_file: String::new(),
             tsig_algorithm: String::new(),
         };
         cfg.script.script_path = "/bin/true".into();
