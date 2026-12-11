@@ -494,10 +494,41 @@ fn merge_values(base: &::config::Value, overlay: &::config::Value) -> ::config::
 #[cfg(any(test, feature = "test-util"))]
 pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Reads a secret that may come from a file: `file` wins when set, trimmed of
+/// trailing whitespace (an editor's newline is not part of a password).
+///
+/// The one rule for every `*_file` key beside a secret — the web admin's
+/// identity providers and the relay's DNS providers both read through it.
+/// `setting` is the `*_file` key's full name, which an unreadable file's error
+/// starts with so the operator knows which key to fix.
+pub fn read_secret(inline: &str, file: &str, setting: &str) -> anyhow::Result<String> {
+    if file.trim().is_empty() {
+        return Ok(inline.to_string());
+    }
+    let contents = std::fs::read_to_string(file.trim())
+        .map_err(|error| anyhow::anyhow!("{setting}: cannot read {}: {error}", file.trim()))?;
+    Ok(contents.trim_end().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::EnvGuard;
+
+    #[test]
+    fn a_secret_file_wins_and_is_trimmed() {
+        let dir = crate::testutil::TempDir::new("config-secret");
+        let path = dir.path().join("secret");
+        std::fs::write(&path, "from-file\n").unwrap();
+        let file = path.to_str().unwrap();
+        assert_eq!(read_secret("inline", file, "k").unwrap(), "from-file");
+        assert_eq!(read_secret("inline", "", "k").unwrap(), "inline");
+        assert_eq!(read_secret("inline", "  ", "k").unwrap(), "inline");
+        let missing = read_secret("inline", "/nonexistent/secret", "a.b.token_file")
+            .unwrap_err()
+            .to_string();
+        assert!(missing.starts_with("a.b.token_file"), "{missing}");
+    }
 
     /// A throwaway directory holding one `config.toml`, removed on drop.
     ///
