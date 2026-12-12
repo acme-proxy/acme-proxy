@@ -676,6 +676,12 @@ mod tests {
         );
         assert!(client.directory().revoke_cert.is_some());
         assert!(client.directory().renewal_info.is_some());
+
+        // `Debug` identifies the client by its directory, the resolver being
+        // opaque.
+        let printed = format!("{client:?}");
+        assert!(printed.starts_with("AcmeClient {"), "{printed}");
+        assert!(printed.contains(&upstream.base), "{printed}");
     }
 
     #[tokio::test]

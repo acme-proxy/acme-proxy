@@ -9,6 +9,27 @@ pub fn no_proxies() -> std::sync::Arc<crate::proxy::OutboundProxies> {
     std::sync::Arc::new(crate::proxy::OutboundProxies::direct())
 }
 
+/// A resolver that must never be asked anything.
+///
+/// Every test that hands it over targets a literal IP, which
+/// `crate::dns::connect` short-circuits before consulting a resolver; a call
+/// reaching it is the bug the test exists to catch. It had grown four
+/// identical copies (`dns`, `http_client`, `http_01`, `tls_alpn_01`).
+pub struct UnreachableResolver;
+
+#[async_trait::async_trait]
+impl crate::dns::Resolver for UnreachableResolver {
+    async fn reverse(&self, _ip: std::net::IpAddr) -> Result<Vec<String>, String> {
+        unreachable!("connect never looks up PTR records")
+    }
+    async fn forward(&self, _name: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        unreachable!("a literal IP must short-circuit before this is called")
+    }
+    async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
+        unreachable!("connect never looks up TXT records")
+    }
+}
+
 /// Outbound transport for a test: the given resolver and no proxy.
 ///
 /// The pair used to be passed separately at every one of these call sites, and

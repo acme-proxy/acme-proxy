@@ -506,6 +506,16 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
 
+    /// Inside another error a problem reads as its type and detail, not as
+    /// the JSON document a client gets.
+    #[test]
+    fn display_is_the_type_and_the_detail() {
+        assert_eq!(
+            Problem::malformed("bad payload").to_string(),
+            "urn:ietf:params:acme:error:malformed: bad payload"
+        );
+    }
+
     /// Renders a `Problem` and asserts its status, `content-type`, and the three
     /// JSON fields of the RFC 8555 problem document.
     async fn assert_problem(problem: Problem, expected_status: u16, expected_type: &str) {

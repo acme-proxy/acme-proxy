@@ -595,4 +595,62 @@ mod tests {
         assert!(err.to_string().contains("no upstream order"), "{err}");
         assert_eq!(err.kind(), CliErrorKind::BadRequest);
     }
+
+    /// With a relayed order on file, the listing renders its row and `show`
+    /// renders its detail, both ways.
+    #[tokio::test]
+    async fn a_relayed_order_lists_and_shows_both_ways() {
+        let config = config_from("[profiles.default]\n");
+        let db = test_db().await;
+        let account = acme_proxy_store::testutil::account_id(&db).await;
+        let order = acme_proxy_store::order::Order::create(
+            "default",
+            account,
+            vec![acme_proxy_core::identifier::Identifier::dns(
+                "relay.example.com",
+            )],
+            acme_proxy_store::nonce::now_secs() + 3600,
+            None,
+            None,
+            &db,
+        )
+        .await
+        .unwrap();
+        UpstreamOrder::create(
+            order.id.to_string().as_str(),
+            "https://up.example/order/1",
+            None,
+            b"csr",
+            &db,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        for json in [true, false] {
+            for command in [
+                UpstreamOrderCommand::List {
+                    profile: None,
+                    status: None,
+                    limit: 50,
+                    offset: 0,
+                    json,
+                },
+                UpstreamOrderCommand::Show {
+                    id: order.id.to_string(),
+                    json,
+                },
+            ] {
+                run_upstream_command(
+                    UpstreamCommand::Order { command },
+                    &mut &b""[..],
+                    Palette::plain(),
+                    &config,
+                    db.clone(),
+                )
+                .await
+                .unwrap();
+            }
+        }
+    }
 }

@@ -415,6 +415,25 @@ pub(super) fn bound_address(listener: Option<&TcpListener>, configured: &str) ->
 mod tests {
     use super::*;
 
+    /// Each role's log label and the key a refusal names are its own: a
+    /// refusal about the metrics socket must not send an operator to edit the
+    /// admin one.
+    #[test]
+    fn every_role_names_its_own_label_and_key() {
+        assert_eq!(
+            [Role::Acme, Role::Admin, Role::Metrics].map(Role::label),
+            ["acme", "admin", "metrics"]
+        );
+        assert_eq!(
+            [Role::Acme, Role::Admin, Role::Metrics].map(Role::bind_key),
+            [
+                "server.bind_address",
+                "admin.bind_address",
+                "metrics.bind_address"
+            ]
+        );
+    }
+
     fn admin_config(bind_address: String) -> Arc<Config> {
         let mut config = Config::default();
         config.admin.enabled = true;
