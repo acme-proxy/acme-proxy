@@ -791,6 +791,79 @@ async fn an_upstream_bad_csr_surfaces_as_bad_csr() {
     await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
 }
 
+/// #72: the listener's own CSR, relayed to an upstream that refuses a subject
+/// naming something the CSR does not certify, as Let's Encrypt does. It
+/// carries its names in the SAN only, so the order is issued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_csr_is_issued_through_the_relay() {
+    let upstream = testsrv::start(Script {
+        chain: real_chain().await,
+        ..Script::default()
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let signer = RelaySigner::from_config(
+        &config(&upstream, &dir),
+        &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+    )
+    .unwrap();
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    let key = acme_proxy_net::tls::generate_listener_key().unwrap();
+    let (csr, _) = acme_proxy_net::tls::listener_csr(&key, &["example.com".to_string()]).unwrap();
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr,
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), OrderStatus::Valid).await;
+    assert_eq!(upstream.csr_refused(), 0);
+    assert_eq!(upstream.finalized(), 1);
+}
+
+/// The other half of #72, which keeps the test upstream honest: a CSR left
+/// with rcgen's placeholder subject is refused at finalize, as a public CA
+/// refuses it, and the order goes `invalid`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_csr_carrying_rcgens_placeholder_subject_is_refused_upstream() {
+    let upstream = testsrv::start(Script::default()).await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let signer = RelaySigner::from_config(
+        &config(&upstream, &dir),
+        &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+    )
+    .unwrap();
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let placeholder = rcgen::CertificateParams::new(vec!["example.com".to_string()])
+        .unwrap()
+        .serialize_request(&key_pair)
+        .unwrap();
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            placeholder.der(),
+            &identifiers(),
+            OrderRequest::default(),
+        )
+        .await
+        .unwrap();
+    await_status(db, order.id.to_string().as_str(), OrderStatus::Invalid).await;
+    assert_eq!(upstream.csr_refused(), 1);
+    assert_eq!(upstream.finalized(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn revoke_reaches_the_upstream() {
     let upstream = testsrv::start(Script::default()).await;

@@ -11,7 +11,8 @@
 //! It is deliberately *not* a conforming ACME server: it verifies no
 //! signatures and enforces no state machine beyond what a test asks for. What
 //! it does faithfully is the shape — status codes, `Location`, `Replay-Nonce`,
-//! `Retry-After`, and problem documents.
+//! `Retry-After`, and problem documents — and one check a public CA makes on
+//! every CSR (see [`csr_refusal`]), since the relay sends the CSR as it is.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -149,6 +150,8 @@ struct Counters {
     /// after it can be scripted independently.
     polls_at_finalize: AtomicUsize,
     finalized: AtomicUsize,
+    /// Finalize requests refused by [`csr_refusal`].
+    csr_refused: AtomicUsize,
     revoked: AtomicUsize,
     /// `/newNonce` requests. One per signed POST, which is the property the
     /// client's "fetch a fresh nonce every time" rule is asserted on.
@@ -194,6 +197,10 @@ impl Upstream {
     /// Whether `finalize` was called, and how often.
     pub fn finalized(&self) -> usize {
         self.counters.finalized.load(Ordering::SeqCst)
+    }
+    /// How many finalize requests were refused for their CSR's subject.
+    pub fn csr_refused(&self) -> usize {
+        self.counters.csr_refused.load(Ordering::SeqCst)
     }
     /// How many `revokeCert` requests arrived.
     pub fn revoked(&self) -> usize {
@@ -360,6 +367,45 @@ fn decoded_payload(body: &str) -> Option<String> {
     let payload = value.get("payload")?.as_str()?;
     let bytes = BASE64_URL_SAFE_NO_PAD.decode(payload).ok()?;
     String::from_utf8(bytes).ok()
+}
+
+/// Why a public CA would refuse the CSR of a finalize `body`, if it would.
+///
+/// Let's Encrypt counts a subject `CommonName` among the names to certify,
+/// so one that is not among the CSR's own `dNSName`s is refused, as #72's
+/// `Cannot issue for "rcgen self signed cert"` was: rcgen's placeholder
+/// subject, which `CertificateParams::new` leaves in place. Nothing else here
+/// would notice a CSR carrying it.
+fn csr_refusal(body: &str) -> Option<String> {
+    use base64::prelude::*;
+    use x509_parser::extensions::{GeneralName, ParsedExtension};
+    use x509_parser::prelude::*;
+
+    let payload: Value = serde_json::from_str(&decoded_payload(body)?).ok()?;
+    let der = BASE64_URL_SAFE_NO_PAD
+        .decode(payload.get("csr")?.as_str()?)
+        .ok()?;
+    let (_, csr) = X509CertificationRequest::from_der(&der).ok()?;
+    let sans: Vec<&str> = csr
+        .requested_extensions()
+        .into_iter()
+        .flatten()
+        .filter_map(|extension| match extension {
+            ParsedExtension::SubjectAlternativeName(san) => Some(san),
+            _ => None,
+        })
+        .flat_map(|san| san.general_names.iter())
+        .filter_map(|name| match name {
+            GeneralName::DNSName(name) => Some(*name),
+            _ => None,
+        })
+        .collect();
+    csr.certification_request_info
+        .subject
+        .iter_common_name()
+        .filter_map(|attribute| attribute.as_str().ok())
+        .find(|common_name| !sans.contains(common_name))
+        .map(|common_name| format!("Cannot issue for {common_name:?}: not among the CSR's names"))
 }
 
 /// One HTTP/1.1 GET, returning `(status, body)`.
@@ -705,6 +751,10 @@ async fn route(
                 body.contains("payload"),
                 "finalize must carry a signed JWS body"
             );
+            if let Some(detail) = csr_refusal(body) {
+                counters.csr_refused.fetch_add(1, Ordering::SeqCst);
+                return problem(403, "urn:ietf:params:acme:error:badCSR", &detail, counters);
+            }
             counters.polls_at_finalize.store(
                 counters.order_polls.load(Ordering::SeqCst),
                 Ordering::SeqCst,

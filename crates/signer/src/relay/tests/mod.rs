@@ -475,9 +475,13 @@ fn ca_signed_leaf_with_aki() -> Vec<u8> {
         .to_vec()
 }
 
+/// A CSR for `example.com`, its name in the SAN only: without the empty
+/// subject, rcgen's placeholder `CN=rcgen self signed cert` would go upstream,
+/// which the test upstream refuses as a public CA does (#72).
 fn csr_der() -> Vec<u8> {
     let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
+    params.distinguished_name = rcgen::DistinguishedName::new();
     params.serialize_request(&key_pair).unwrap().der().to_vec()
 }
 
