@@ -325,7 +325,11 @@ async fn finishing_an_enrolment_from_the_page_records_the_row_and_the_message() 
     };
 
     let body = html_body(admin_page(&app, "/ui/login/mfa", Some(&pending), false).await).await;
-    let secret = base32_decode(&between(&body, r#"<pre class="secret">"#, "</pre>"));
+    let secret = base32_decode(&between(
+        &body,
+        r#"<pre class="secret" tabindex="0" aria-labelledby="totp-secret-label">"#,
+        "</pre>",
+    ));
 
     let before = AuditEntry::search(&AuditQuery::default(), &database)
         .await
@@ -405,7 +409,11 @@ async fn require_mfa_turns_the_challenge_page_into_an_enrolment_page() {
         "the provisioning URI must be present and auto-escaped"
     );
 
-    let secret_base32 = between(&body, r#"<pre class="secret">"#, "</pre>");
+    let secret_base32 = between(
+        &body,
+        r#"<pre class="secret" tabindex="0" aria-labelledby="totp-secret-label">"#,
+        "</pre>",
+    );
     let secret = base32_decode(&secret_base32);
 
     // A reload must show the *same* secret: an operator who has just scanned it
@@ -492,7 +500,11 @@ async fn the_account_page_runs_the_whole_enrolment_lifecycle() {
         body.contains(r#"id="account-mfa""#),
         "the swap target survives"
     );
-    let secret_base32 = between(&body, r#"<pre class="secret">"#, "</pre>");
+    let secret_base32 = between(
+        &body,
+        r#"<pre class="secret" tabindex="0" aria-labelledby="totp-secret-label">"#,
+        "</pre>",
+    );
     let secret = base32_decode(&secret_base32);
 
     // A wrong code is a banner on the same step, not an error page.
@@ -524,7 +536,11 @@ async fn the_account_page_runs_the_whole_enrolment_lifecycle() {
     let body = html_body(confirmed).await;
     assert!(body.contains("Store these recovery codes now"));
     assert!(body.contains("10 unused"));
-    let codes = between(&body, r#"<pre class="secret">"#, "</pre>");
+    let codes = between(
+        &body,
+        r#"<pre class="secret" tabindex="0" aria-label="Recovery codes">"#,
+        "</pre>",
+    );
     assert_eq!(codes.lines().count(), 10);
 
     // And they are never shown again.
@@ -563,7 +579,11 @@ async fn the_account_page_runs_the_whole_enrolment_lifecycle() {
     .await;
     assert_eq!(reissued.status(), StatusCode::OK);
     let body = html_body(reissued).await;
-    let fresh = between(&body, r#"<pre class="secret">"#, "</pre>");
+    let fresh = between(
+        &body,
+        r#"<pre class="secret" tabindex="0" aria-label="Recovery codes">"#,
+        "</pre>",
+    );
     assert_ne!(fresh, codes, "the previous set is superseded");
 
     // Re-enrolling over a live factor is gated too — the case that turns a
@@ -2038,6 +2058,11 @@ async fn an_eab_secret_is_shown_once_and_the_list_refreshes_out_of_band() {
     assert_eq!(created.status(), StatusCode::CREATED);
     let body = html_body(created).await;
     assert!(body.contains("Copy the HMAC key now"));
+    // Announced when it is swapped in, and the secret is named for a screen
+    // reader by the text above it, and reachable from the keyboard.
+    assert!(body.contains(r#"<div class="flash warn" role="alert">"#));
+    assert!(body.contains(r#"<pre class="secret" tabindex="0" aria-labelledby="eab-hmac-label">"#));
+    assert!(body.contains(r#"id="eab-hmac-label""#));
     // The out-of-band table, so the new row appears without a reload -- which
     // is exactly when the secret would be gone.
     assert!(body.contains(r#"id="eab-table" hx-swap-oob="true""#));
@@ -2553,6 +2578,57 @@ async fn the_endpoints_page_warns_when_an_endpoint_bypasses_validation() {
     // The gap this page used to leave: it warns that `[filter]` is all such an
     // endpoint has, and now says where to read it.
     assert!(body.contains(&format!(r#"href="/ui/endpoints/{ENDPOINT}/filter""#)));
+}
+
+/// The list pages' accessibility: the pager is a labelled landmark whose count
+/// is announced, a text filter applies itself 400 ms after typing stops, and
+/// an empty filtered list names the filters in force with a way out, while an
+/// unfiltered one keeps its bare message.
+#[tokio::test]
+async fn list_pages_announce_their_pager_and_explain_an_empty_filter() {
+    let (app, database, session) = test_admin_app_logged_in(admin_config()).await;
+    seed(&database, 2).await;
+
+    let body = html_body(admin_page(&app, "/ui/orders", Some(&session), false).await).await;
+    assert!(
+        body.contains(r#"<nav class="pager" aria-label="Pagination">"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<span aria-live="polite">1–2 of 2</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"hx-trigger="keyup changed delay:400ms" hx-sync="closest form:replace""#),
+        "{body}"
+    );
+
+    let empty = html_body(
+        admin_page(
+            &app,
+            "/ui/orders?status=invalid&endpoint=",
+            Some(&session),
+            true,
+        )
+        .await,
+    )
+    .await;
+    assert!(empty.contains("No order matches. Filtered on"), "{empty}");
+    assert!(empty.contains("<code>status=invalid</code>."), "{empty}");
+    assert!(
+        !empty.contains("endpoint="),
+        "a blank filter is not in force: {empty}"
+    );
+    assert!(
+        empty.contains(r#"<a href="/ui/orders">Clear filters</a>"#),
+        "{empty}"
+    );
+
+    let bare = html_body(admin_page(&app, "/ui/audit?orderId=", Some(&session), true).await).await;
+    let jobs = html_body(admin_page(&app, "/ui/jobs", Some(&session), true).await).await;
+    for body in [bare, jobs] {
+        assert!(!body.contains("Filtered on"), "{body}");
+    }
 }
 
 /// The orders list shows each order's ACME profile as a link that filters on
@@ -4597,7 +4673,11 @@ async fn both_surfaces_record_the_same_credential_changes() {
     .await;
     assert_eq!(resumed.status(), StatusCode::OK);
     let body = html_body(resumed).await;
-    let shown = between(&body, r#"<pre class="secret">"#, "</pre>");
+    let shown = between(
+        &body,
+        r#"<pre class="secret" tabindex="0" aria-labelledby="totp-secret-label">"#,
+        "</pre>",
+    );
     assert_eq!(
         base32_decode(&shown),
         secret,

@@ -1,3 +1,4 @@
+{% from "partials/_empty.html" import empty_row %}
 {#- The swap target of the orders list, and also what the account detail page
     shows for one account's orders. -#}
 <div id="orders-table">
@@ -53,7 +54,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td class="empty" colspan="8">No order matches.</td></tr>
+          {{ empty_row(8, "No order matches.", filters, nav) }}
         {% endfor %}
       </tbody>
     </table>

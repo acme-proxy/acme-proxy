@@ -5,7 +5,7 @@
     secret is replaced, not recovered. The list is re-rendered underneath so the
     new credential appears without a reload. -#}
 <div id="eab-created">
-  <div class="flash warn">
+  <div class="flash warn" role="alert">
     <strong>Copy the HMAC key now.</strong> It is shown this once and never
     again — the server stores it, but no page or command will print it a second
     time.
@@ -28,8 +28,8 @@
     </dl>
     {#- A class, not a `style` attribute: `style-src 'self'` blocks inline
         styles as well as inline <style> elements. -#}
-    <p class="muted small tight">HMAC key (base64url, unpadded):</p>
-    <pre class="secret">{{ eab.hmacKey }}</pre>
+    <p class="muted small tight" id="eab-hmac-label">HMAC key (base64url, unpadded):</p>
+    <pre class="secret" tabindex="0" aria-labelledby="eab-hmac-label">{{ eab.hmacKey }}</pre>
     <p class="muted small">
       A client uses the pair as, for example,
       <code>certbot --eab-kid {{ eab.kid }} --eab-hmac-key &lt;key&gt;</code>.

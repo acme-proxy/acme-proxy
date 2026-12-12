@@ -8,7 +8,7 @@
   </p>
 
   <div class="panel">
-    <form class="row" hx-get="/ui/audit" hx-target="#audit-table"
+    <form class="row" hx-get="/ui/audit" hx-sync="this:replace" hx-target="#audit-table"
           hx-push-url="true" hx-trigger="change, submit">
       <div class="field">
         <label for="endpoint">Endpoint</label>
@@ -45,6 +45,9 @@
       <div class="field">
         <label for="accountId">Account</label>
         <input type="text" id="accountId" name="accountId"
+               hx-get="/ui/audit" hx-include="closest form"
+               hx-trigger="keyup changed delay:400ms" hx-sync="closest form:replace"
+               hx-indicator="closest form"
                placeholder="account id" value="{{ filters.accountId | default('') }}">
       </div>
       {#- Both are filters the handler applies. Without a control each, a deep
@@ -53,11 +56,17 @@
       <div class="field">
         <label for="orderId">Order</label>
         <input type="text" id="orderId" name="orderId"
+               hx-get="/ui/audit" hx-include="closest form"
+               hx-trigger="keyup changed delay:400ms" hx-sync="closest form:replace"
+               hx-indicator="closest form"
                placeholder="order id" value="{{ filters.orderId | default('') }}">
       </div>
       <div class="field">
         <label for="certSerial">Certificate serial</label>
         <input type="text" id="certSerial" name="certSerial"
+               hx-get="/ui/audit" hx-include="closest form"
+               hx-trigger="keyup changed delay:400ms" hx-sync="closest form:replace"
+               hx-indicator="closest form"
                placeholder="hex, no separators"
                value="{{ filters.certSerial | default('') }}">
       </div>

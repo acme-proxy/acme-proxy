@@ -1,3 +1,4 @@
+{% from "partials/_empty.html" import empty_row %}
 {#- The swap target of the upstream orders list. Read-only: no mutation
     control anywhere on this surface. -#}
 <div id="upstream-orders-table">
@@ -28,7 +29,7 @@
             <td class="small"><time datetime="{{ row.updatedAt }}">{{ row.updatedAt }}</time><br><span class="muted">{{ row.updatedAt | ago }}</span></td>
           </tr>
         {% else %}
-          <tr><td class="empty" colspan="6">No upstream order matches.</td></tr>
+          {{ empty_row(6, "No upstream order matches.", filters, nav) }}
         {% endfor %}
       </tbody>
     </table>

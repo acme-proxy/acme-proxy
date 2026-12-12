@@ -14,8 +14,11 @@
 {% if pager.total > 0 %}
   {#- `hx-indicator` names the pager rather than the button, so the "Loading…"
       beside the count shows while a page is fetched. -#}
-  <div class="pager">
-    <span>{{ pager.from }}–{{ pager.to }} of {{ pager.total }}</span>
+  {#- A landmark, so a screen reader can jump to it, and a live count, so a
+      page swapped in by a filter or a button is announced rather than
+      silent. -#}
+  <nav class="pager" aria-label="Pagination">
+    <span aria-live="polite">{{ pager.from }}–{{ pager.to }} of {{ pager.total }}</span>
     <span class="htmx-indicator">Loading…</span>
     <span class="spacer"></span>
     {% if pager.prev %}
@@ -32,5 +35,5 @@
     {% else %}
       <button disabled>Next</button>
     {% endif %}
-  </div>
+  </nav>
 {% endif %}

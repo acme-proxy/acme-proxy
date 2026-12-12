@@ -1,0 +1,20 @@
+{#-
+  The empty row of a filtered list: the message, then the filters that are in
+  force and a way out of them, so "nothing matches" never reads as "there is
+  nothing". `filters` is `pages::ListFilters`, whose blank values are filters
+  not in use: they are skipped, and an unfiltered empty list keeps the bare
+  message.
+
+  A macro rather than an include because it takes arguments; minijinja's macros
+  do not see the caller's context, so `filters` and `nav` are passed in.
+-#}
+{% macro empty_row(colspan, message, filters, nav) -%}
+  {%- set ns = namespace(active=[]) %}
+  {%- for key, value in (filters or {}) | items %}{% if value %}{% set ns.active = ns.active + [key ~ "=" ~ value] %}{% endif %}{% endfor %}
+  <tr><td class="empty" colspan="{{ colspan }}">{{ message }}
+    {%- if ns.active %} Filtered on
+      {% for filter in ns.active %}<code>{{ filter }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
+      <a href="/ui/{{ nav | replace('_', '-') }}">Clear filters</a>
+    {%- endif -%}
+  </td></tr>
+{%- endmacro %}

@@ -1,3 +1,4 @@
+{% from "partials/_empty.html" import empty_row %}
 {#- The swap target of the jobs list. Read-only: no control in the rows —
     cancel and run-now live on the detail card. -#}
 <div id="jobs-table">
@@ -26,7 +27,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td class="empty" colspan="6">No job matches.</td></tr>
+          {{ empty_row(6, "No job matches.", filters, nav) }}
         {% endfor %}
       </tbody>
     </table>

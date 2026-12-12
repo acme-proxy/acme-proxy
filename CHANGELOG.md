@@ -167,6 +167,11 @@ migrated configuration before restarting.
   `[admin.tls.acme]` section manages: names, the serial served, its expiry,
   when renewal starts and the last failed order, read from the database so any
   role's panel shows it.
+- **Web admin accessibility and filters.** The pager is a labelled `nav`
+  landmark whose count is announced; the one-time secrets (EAB HMAC key, TOTP
+  setup key, recovery codes) are labelled and focusable, and their warnings
+  are announced when swapped in. Text filters apply 400 ms after typing stops.
+  An empty filtered list names the filters in force and offers "Clear filters".
 - **`certificate_issued` names its ACME profile and expiry**: `profile` and
   `not_after` (RFC 3339) in every notification's payload and template, shown
   in the default mail and webhook text when set.
