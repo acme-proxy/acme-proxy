@@ -53,6 +53,9 @@ pub(crate) struct OvhUpdater {
     client: ApiClient,
     /// OVH's clock minus this host's, in seconds, read once.
     clock_offset: tokio::sync::OnceCell<i64>,
+    /// This host's clock, in Unix seconds: [`unix_now`], or a fixed one under
+    /// test so a signed timestamp can be asserted exactly.
+    now: fn() -> i64,
 }
 
 impl OvhUpdater {
@@ -103,6 +106,7 @@ impl OvhUpdater {
             consumer_key,
             client: ApiClient::new(outbound),
             clock_offset: tokio::sync::OnceCell::new(),
+            now: unix_now,
         })
     }
 
@@ -129,7 +133,7 @@ impl OvhUpdater {
                 let server = api::checked(&url, &answer, REFUSAL)?
                     .as_i64()
                     .ok_or_else(|| format!("{url} did not answer with a time"))?;
-                Ok(server - unix_now())
+                Ok(server - (self.now)())
             })
             .await
             .copied()
@@ -138,7 +142,22 @@ impl OvhUpdater {
     /// One signed request.
     async fn call(&self, method: Method, url: &Url, body: Option<Value>) -> Result<Value, String> {
         let deleting = method == Method::DELETE;
-        let timestamp = (unix_now() + self.clock_offset().await?).to_string();
+        let answer = self.signed(method, url, body).await?;
+        // Gone between the listing and the call: already what was asked.
+        if deleting && answer.status == hyper::StatusCode::NOT_FOUND {
+            return Ok(Value::Null);
+        }
+        api::checked(url, &answer, REFUSAL)
+    }
+
+    /// One signed request, answered whatever its status.
+    async fn signed(
+        &self,
+        method: Method,
+        url: &Url,
+        body: Option<Value>,
+    ) -> Result<api::Response, String> {
+        let timestamp = ((self.now)() + self.clock_offset().await?).to_string();
         let payload = body
             .map(|document| document.to_string())
             .unwrap_or_default();
@@ -151,8 +170,7 @@ impl OvhUpdater {
             &timestamp,
         );
         let body = (!payload.is_empty()).then(|| ("application/json", payload.into_bytes()));
-        let answer = self
-            .client
+        self.client
             .send(
                 method,
                 url,
@@ -164,12 +182,47 @@ impl OvhUpdater {
                 ],
                 body,
             )
-            .await?;
-        // Gone between the listing and the call: already what was asked.
-        if deleting && answer.status == hyper::StatusCode::NOT_FOUND {
-            return Ok(Value::Null);
+            .await
+    }
+
+    /// The URLs of the TXT records at `relative` holding `value`.
+    async fn records_holding(&self, relative: &str, value: &str) -> Result<Vec<Url>, String> {
+        let mut url = self.zone_url(&["record"])?;
+        url.query_pairs_mut()
+            .append_pair("fieldType", "TXT")
+            .append_pair("subDomain", relative);
+        let listed = self.call(Method::GET, &url, None).await?;
+        let ids = listed
+            .as_array()
+            .ok_or_else(|| format!("{url} did not answer with a list of record ids"))?;
+        if ids.len() > MAX_RECORDS {
+            return Err(format!(
+                "{url} lists {} TXT records, more than {MAX_RECORDS}; refusing to read them",
+                ids.len()
+            ));
         }
-        api::checked(url, &answer, REFUSAL)
+        let mut holding = Vec::new();
+        for id in ids {
+            let id = id
+                .as_u64()
+                .ok_or_else(|| format!("{url} listed a record id that is not a number"))?
+                .to_string();
+            let record_url = self.zone_url(&["record", &id])?;
+            let record = self.call(Method::GET, &record_url, None).await?;
+            // The listing's filters are `like`/`ilike`, not equality — and
+            // `_` is a `like` wildcard — so each record is checked in full.
+            let ours = record["fieldType"] == "TXT"
+                && record["subDomain"]
+                    .as_str()
+                    .is_some_and(|sub| sub.eq_ignore_ascii_case(relative))
+                && record["target"]
+                    .as_str()
+                    .is_some_and(|target| txt_eq(target, value));
+            if ours {
+                holding.push(record_url);
+            }
+        }
+        Ok(holding)
     }
 
     /// Makes the zone's changes served.
@@ -195,50 +248,46 @@ impl DnsUpdater for OvhUpdater {
             "ttl": RECORD_TTL,
         });
         let url = self.zone_url(&["record"])?;
-        self.call(Method::POST, &url, Some(body)).await?;
+        let answer = self.signed(Method::POST, &url, Some(body)).await?;
+        if !answer.status.is_success() {
+            // As for every provider: a value already there is a success (a
+            // retried publish whose first answer was lost), found in the
+            // listing. Not after a 401/403, which the listing would share.
+            let refusal = api::checked(&url, &answer, REFUSAL).unwrap_err();
+            if matches!(
+                answer.status,
+                hyper::StatusCode::UNAUTHORIZED | hyper::StatusCode::FORBIDDEN
+            ) {
+                return Err(refusal);
+            }
+            let relative = relative_name(&self.zone, &name);
+            match self.records_holding(&relative, value).await {
+                Ok(found) if !found.is_empty() => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "{refusal}; and {} carries no such value now, so the record was not \
+                         published",
+                        bare(&name)
+                    ));
+                }
+                Err(check) => {
+                    return Err(format!(
+                        "{refusal}; and the check for whether it exists anyway failed: {check}"
+                    ));
+                }
+            }
+        }
         self.refresh().await
     }
 
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let relative = relative_name(&self.zone, &name);
-        let mut url = self.zone_url(&["record"])?;
-        url.query_pairs_mut()
-            .append_pair("fieldType", "TXT")
-            .append_pair("subDomain", &relative);
-        let listed = self.call(Method::GET, &url, None).await?;
-        let ids = listed
-            .as_array()
-            .ok_or_else(|| format!("{url} did not answer with a list of record ids"))?;
-        if ids.len() > MAX_RECORDS {
-            return Err(format!(
-                "{url} lists {} TXT records, more than {MAX_RECORDS}; refusing to read them",
-                ids.len()
-            ));
+        let holding = self.records_holding(&relative, value).await?;
+        for record_url in &holding {
+            self.call(Method::DELETE, record_url, None).await?;
         }
-        let mut deleted = false;
-        for id in ids {
-            let id = id
-                .as_u64()
-                .ok_or_else(|| format!("{url} listed a record id that is not a number"))?
-                .to_string();
-            let record_url = self.zone_url(&["record", &id])?;
-            let record = self.call(Method::GET, &record_url, None).await?;
-            // The listing's filters are `like`/`ilike`, not equality — and
-            // `_` is a `like` wildcard — so each record is checked in full.
-            let ours = record["fieldType"] == "TXT"
-                && record["subDomain"]
-                    .as_str()
-                    .is_some_and(|sub| sub.eq_ignore_ascii_case(&relative))
-                && record["target"]
-                    .as_str()
-                    .is_some_and(|target| txt_eq(target, value));
-            if ours {
-                self.call(Method::DELETE, &record_url, None).await?;
-                deleted = true;
-            }
-        }
-        if deleted {
+        if !holding.is_empty() {
             self.refresh().await?;
         }
         Ok(())
@@ -293,17 +342,20 @@ mod tests {
         }
     }
 
+    /// This host's clock under test: fixed, so a signed timestamp is exact.
+    const NOW: i64 = 1_700_000_000;
+
     fn updater(stub: &Stub) -> OvhUpdater {
-        OvhUpdater::at_base(&config(), &stub.base("/1.0")).unwrap()
+        let mut updater = OvhUpdater::at_base(&config(), &stub.base("/1.0")).unwrap();
+        updater.now = || NOW;
+        updater
     }
 
     /// `/auth/time`, an hour ahead of this host, so the offset is visible.
     fn time() -> super::super::stub::Canned {
-        canned(200, json!(unix_now() + 3600))
+        canned(200, json!(NOW + 3600))
     }
 
-    /// Computed independently (Python's `hashlib`) from the formula OVH
-    /// documents, so a change to the separator or the order fails here.
     /// Every secret can come from its `*_file` alone, trimmed of its newline,
     /// and lands in the field it names.
     #[test]
@@ -321,6 +373,8 @@ mod tests {
         assert_eq!(updater.consumer_key.expose(), "consumer-from-file");
     }
 
+    /// Computed independently (Python's `hashlib`) from the formula OVH
+    /// documents, so a change to the separator or the order fails here.
     #[test]
     fn the_signature_follows_ovhs_formula() {
         assert_eq!(
@@ -345,6 +399,40 @@ mod tests {
             ),
             "$1$d16fe63cdb9697eb9fcdda613c79787c184273e8"
         );
+    }
+
+    /// A refused publish whose value is at the name anyway (a retried
+    /// publish whose first answer was lost) succeeds, and the zone is still
+    /// refreshed; one with the value absent fails, with nothing refreshed.
+    #[tokio::test]
+    async fn a_refused_publish_of_a_value_already_there_succeeds() {
+        let refused = || canned(409, json!({"message": "conflict"}));
+        let ours = json!({"fieldType": "TXT", "subDomain": "_acme-challenge", "target": "digest"});
+        let stub = Stub::start(vec![
+            time(),
+            refused(),
+            canned(200, json!([5])),
+            canned(200, ours),
+            canned(200, Value::Null),
+        ])
+        .await;
+        updater(&stub).upsert_txt(NAME, "digest").await.unwrap();
+        let targets = stub.targets();
+        assert_eq!(targets[3], "GET /1.0/domain/zone/example.com/record/5");
+        assert_eq!(targets[4], "POST /1.0/domain/zone/example.com/refresh");
+
+        let stub = Stub::start(vec![time(), refused(), canned(200, json!([]))]).await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(
+            error.contains("conflict") && error.contains("no such value"),
+            "{error}"
+        );
+        assert_eq!(stub.targets().len(), 3);
+
+        let stub = Stub::start(vec![time(), canned(403, json!({"message": "denied"}))]).await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(error.contains("denied"), "{error}");
+        assert_eq!(stub.targets().len(), 2);
     }
 
     #[test]
@@ -424,11 +512,7 @@ mod tests {
         assert_eq!(request.header("x-ovh-application"), Some("appkey"));
         assert_eq!(request.header("x-ovh-consumer"), Some(CONSUMER));
         let timestamp = request.header("x-ovh-timestamp").unwrap();
-        let skew = timestamp.parse::<i64>().unwrap() - unix_now();
-        assert!(
-            (3590..=3610).contains(&skew),
-            "OVH's clock, not ours: {skew}"
-        );
+        assert_eq!(timestamp, (NOW + 3600).to_string(), "OVH's clock, not ours");
         let url = format!("{}/domain/zone/example.com/record", stub.base("/1.0"));
         assert_eq!(
             request.header("x-ovh-signature").unwrap(),
@@ -439,8 +523,8 @@ mod tests {
         }
     }
 
-    /// Ids first, each record read for its value, only this value deleted,
-    /// one refresh after.
+    /// Ids first, each record read for its value, then only this value
+    /// deleted, one refresh after.
     #[tokio::test]
     async fn a_retraction_reads_each_record_and_deletes_its_own() {
         let record = |id: u64, sub: &str, target: &str| {
@@ -454,9 +538,9 @@ mod tests {
             canned(200, json!([11, 12, 13])),
             record(11, "_acme-challenge", "theirs"),
             record(12, "_acme-challenge", "\"digest\""),
-            canned(200, Value::Null),
             // `_` matched `x` under `like`: the same value, at another name.
             record(13, "xacme-challenge", "digest"),
+            canned(200, Value::Null),
             canned(200, Value::Null),
         ])
         .await;
@@ -467,8 +551,8 @@ mod tests {
                 "GET /1.0/domain/zone/example.com/record?fieldType=TXT&subDomain=_acme-challenge",
                 "GET /1.0/domain/zone/example.com/record/11",
                 "GET /1.0/domain/zone/example.com/record/12",
-                "DELETE /1.0/domain/zone/example.com/record/12",
                 "GET /1.0/domain/zone/example.com/record/13",
+                "DELETE /1.0/domain/zone/example.com/record/12",
                 "POST /1.0/domain/zone/example.com/refresh",
             ]
         );
@@ -488,8 +572,8 @@ mod tests {
             time(),
             canned(200, json!([11, 12])),
             record(11),
-            canned(404, json!({"message": "gone"})),
             record(12),
+            canned(404, json!({"message": "gone"})),
             canned(403, json!({"message": "read-only credentials"})),
         ])
         .await;

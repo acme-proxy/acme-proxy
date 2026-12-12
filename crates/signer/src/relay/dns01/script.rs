@@ -42,6 +42,11 @@ impl ScriptUpdater {
     /// Refuses an unset path, and a timeout the attempt cannot afford: a run
     /// as long as `poll_timeout` (the relay job's lease) would have every
     /// attempt killed mid-script.
+    ///
+    /// The bound is on one run. An attempt runs the script once per record
+    /// and action, so `timeout` × 2 × names can still exceed `poll_timeout`;
+    /// the number of names is the order's, unknown here, and the book says so
+    /// beside the key.
     pub(crate) fn from_config(
         cfg: &ScriptDnsConfig,
         poll_timeout: Duration,

@@ -57,12 +57,26 @@ it went:
   the whole record set at once; there the change names the exact set it
   replaces, so two workers writing the same name cannot lose each other's value
   — the loser reads again and retries.
+- **A publish it cannot confirm is checked, not assumed.** An answer lost in
+  transport, or a refusal other than `401`/`403` (a duplicate, a conflict),
+  may hide a record that landed anyway — a retried request whose first answer
+  was lost, say. The provider then lists the name: the value there means the
+  publish succeeded (`signer_relay_dns_01_record_found` at `debug`); the value
+  absent fails the attempt with the API's refusal, and a listing that fails
+  too reports both. Credentials refused are reported at once.
+- **A retraction finishes before the next publish.** Every provider removes a
+  record by its value, and an attempt cut off by the job's timeout hands its
+  retraction to the background. The next attempt publishes the same value, so
+  it first waits for that retraction to finish rather than racing it.
 - **It is configured, not discovered.** Zone ids are configuration, so building
   a provider contacts nothing, and an unreachable API never stops the server
   from starting.
 - **Its secrets stay out of logs.** A secret never appears in an error, a log
   line or a URL. Every secret key has a `*_file` sibling that wins when set,
-  trimmed of its trailing newline.
+  trimmed of its trailing newline. A secret file readable by its group or by
+  others is read anyway, with a warning (`server_secret_file_permissive`; the
+  Google key file's is `signer_relay_dns_01_key_permissive`): make it `0600`,
+  owned by the server's user.
 
 The HTTP providers dial through `dns.resolver` and
 [`[proxy]`](../configuration/reference.md#proxy), verify the API's certificate
@@ -78,10 +92,10 @@ mode = "delay"
 delay = "30s"   # 120s or more for Linode
 ```
 
-A secret read from a file is read when the signer is built. Changing the file
-alone does not reach a running server: restart it. (Changing any key of the
-endpoint's `[signer]` and sending `SIGHUP` rebuilds the signer and re-reads
-the file too, but a restart is the plain way.)
+A secret read from a file is read when the signer is built. To rotate one,
+replace the file and send `SIGHUP`: a `*_file` counts by its contents, so a new
+secret at the same path rebuilds the signer, which reads it
+([Reload](../operations/reload.md)).
 
 ## `rfc2136`
 
@@ -212,8 +226,11 @@ separate them with commas.
 
 **`timeout`** (`Duration`) — *Default: `"30s"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT`*
 
-How long one run may take before it is killed. Must be shorter than
-`signer.relay.poll_timeout`, which bounds the whole attempt.
+How long **one run** may take before it is killed. Must be shorter than
+`signer.relay.poll_timeout`, which bounds the whole attempt. That check is on
+one run only: an attempt for *n* names runs the script up to 2 × *n* times, so
+keep `timeout` × 2 × *n* (for the largest orders you expect) under
+`poll_timeout`, or the attempt runs out of budget before its scripts do.
 
 ## `cloudflare`
 
@@ -268,7 +285,11 @@ your hosted zone id in place of `Z0123456789ABC`:
 ```
 
 After each publish the relay waits for Route 53 to report the change `INSYNC` —
-usually well under a minute — before the propagation delay. Only static keys
+usually well under a minute — before the propagation delay. The wait is
+`signer.relay.poll_timeout` from when the change was submitted, so an order's
+changes, submitted together, share one budget rather than one each. A
+submitted batch Route 53 refuses because the set changed underneath is read
+again and retried; any other refused batch fails at once. Only static keys
 are read: no instance profile, no role assumption, and only the commercial
 partition (`route53.amazonaws.com`).
 
@@ -309,8 +330,10 @@ create and delete included.
 The key file is read and its key checked at startup; nothing is contacted until
 a record is first published. Its `token_uri` is ignored: tokens always come
 from `https://oauth2.googleapis.com/token`, so a key file cannot send the
-account's signed assertion elsewhere. After each publish the relay waits for
-Cloud DNS to report the change `done`, before the propagation delay. `done`
+account's signed assertion elsewhere. An access token refused mid-life (`401`:
+revoked, or the key rotated) is dropped and the request made once more with a
+fresh one. After each publish the relay waits for Cloud DNS to report the
+change `done`, before the propagation delay, bounded as for `route53`. `done`
 means the update was sent to Cloud DNS's nameservers, not that every one of
 them serves it yet, so keep a propagation delay here too.
 
@@ -354,7 +377,8 @@ The domain as DigitalOcean lists it, e.g. `example.com`.
 ## `linode`
 
 Linode's (Akamai Cloud's) DNS, with a personal access token limited to
-`Domains: Read/Write`.
+`Domains: Read/Write`. A retraction asks Linode for the TXT records at the
+challenge name only (an `X-Filter` header), not the whole domain's records.
 
 **Linode is slow.** Its nameservers pick a change up on a schedule — certbot
 waits two minutes by default — and its shortest TTL is 300 seconds. Set

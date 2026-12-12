@@ -1,20 +1,20 @@
 //! DNSimple's v2 API: an account token, records named by id.
 //!
 //! Every path carries the numeric `account_id` the zone belongs to. A publish
-//! is one `POST` with a name relative to the zone; a retraction lists the TXT
-//! records at that name (DNSimple filters by exact name) and deletes each id
-//! holding this value.
+//! is one `POST` with a name relative to the zone, a refused one checked
+//! against the listing (DNSimple refuses a duplicate record); a retraction
+//! lists the TXT records at that name (DNSimple filters by exact name) and
+//! deletes each id holding this value.
 
 use async_trait::async_trait;
 use hickory_proto::rr::Name;
-use hyper::Method;
 use serde_json::{Value, json};
 
 use acme_proxy_core::config::DnsimpleConfig;
 use acme_proxy_net::http_client::Outbound;
 
-use super::api::{self, ApiClient, MAX_PAGES, RECORD_TTL, Secret};
-use super::{DnsUpdater, bare, check_in_zone, relative_name, txt_eq, zone_name};
+use super::api::{self, ApiClient, RECORD_TTL, Secret, TxtListing};
+use super::{DnsUpdater, bare, check_in_zone, relative_name, zone_name};
 
 const API_BASE: &str = "https://api.dnsimple.com/v2";
 const PAGE_SIZE: u32 = 100;
@@ -66,17 +66,6 @@ impl DnsimpleUpdater {
     pub(crate) fn zone(&self) -> &Name {
         &self.zone
     }
-
-    async fn call(
-        &self,
-        method: Method,
-        url: &url::Url,
-        body: Option<Value>,
-    ) -> Result<Value, String> {
-        self.client
-            .bearer_json(&self.token, method, url, body, REFUSAL)
-            .await
-    }
 }
 
 #[async_trait]
@@ -87,62 +76,62 @@ impl DnsUpdater for DnsimpleUpdater {
 
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
+        let relative = relative_name(&self.zone, &name);
         let body = json!({
-            "name": relative_name(&self.zone, &name),
+            "name": relative,
             "type": "TXT",
             "content": value,
             "ttl": RECORD_TTL,
         });
-        let url = api::url_with(&self.records, &[])?;
-        self.call(Method::POST, &url, Some(body)).await?;
-        Ok(())
+        let page_size = PAGE_SIZE.to_string();
+        let query = listing_query(&relative, &page_size);
+        self.client
+            .publish_txt(&self.token, &self.listing(&relative, &query), body, value)
+            .await
     }
 
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
         let relative = relative_name(&self.zone, &name);
-        let mut ids = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let mut url = api::url_with(&self.records, &[])?;
-            url.query_pairs_mut()
-                .append_pair("name", &relative)
-                .append_pair("type", "TXT")
-                .append_pair("per_page", &PAGE_SIZE.to_string())
-                .append_pair("page", &page.to_string());
-            let answer = self.call(Method::GET, &url, None).await?;
-            let listed = answer["data"]
-                .as_array()
-                .ok_or_else(|| format!("{url} named no `data` array"))?;
-            for record in listed {
-                if record["content"]
-                    .as_str()
-                    .is_some_and(|content| txt_eq(content, value))
-                {
-                    let id = record["id"]
-                        .as_u64()
-                        .ok_or_else(|| format!("{url} listed a record with no numeric id"))?;
-                    ids.push(id.to_string());
-                }
-            }
-            let total = answer["pagination"]["total_pages"].as_u64().unwrap_or(1);
-            if u64::from(page) >= total {
-                for id in &ids {
-                    let url = api::url_with(&self.records, &[id])?;
-                    self.call(Method::DELETE, &url, None).await?;
-                }
-                return Ok(());
-            }
+        let page_size = PAGE_SIZE.to_string();
+        let query = listing_query(&relative, &page_size);
+        self.client
+            .retract_txt(&self.token, &self.listing(&relative, &query), value)
+            .await
+    }
+}
+
+/// The TXT records at `relative`, filtered by DNSimple (by exact name).
+fn listing_query<'a>(relative: &'a str, page_size: &'a str) -> [(&'a str, &'a str); 3] {
+    [("name", relative), ("type", "TXT"), ("per_page", page_size)]
+}
+
+/// DNSimple says how many pages there are.
+fn last_page(answer: &Value, page: u32) -> bool {
+    u64::from(page) >= answer["pagination"]["total_pages"].as_u64().unwrap_or(1)
+}
+
+impl DnsimpleUpdater {
+    fn listing<'a>(&'a self, shown: &'a str, query: &'a [(&'a str, &'a str)]) -> TxtListing<'a> {
+        TxtListing {
+            provider: "dnsimple",
+            collection: &self.records,
+            shown,
+            query,
+            headers: &[],
+            page_parameter: "page",
+            items: "data",
+            content: "content",
+            ours: &api::any_record,
+            last_page: &last_page,
+            pointers: REFUSAL,
         }
-        Err(format!(
-            "{} lists more than {MAX_PAGES} pages of TXT records at {relative}; refusing to \
-             walk them",
-            self.records
-        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::api::MAX_PAGES;
     use super::super::stub::{Stub, json as canned};
     use super::*;
 
@@ -227,6 +216,45 @@ mod tests {
         let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
         assert!(error.contains("Authentication failed"), "{error}");
         assert!(!error.contains(TOKEN), "{error}");
+        // A listing would be refused the same way: not tried.
+        assert_eq!(stub.requests().len(), 1);
+    }
+
+    /// DNSimple refuses a duplicate record. A retried publish whose first
+    /// answer was lost is then a success, found in the listing; a refusal
+    /// with the value absent fails and says both things.
+    #[tokio::test]
+    async fn a_refused_publish_of_a_value_already_there_succeeds() {
+        let duplicate = || canned(400, json!({"message": "Zone record already exists"}));
+        let stub = Stub::start(vec![
+            duplicate(),
+            page(json!([{"id": 3, "content": "\"digest\""}]), 1),
+        ])
+        .await;
+        updater(&stub).upsert_txt(NAME, "digest").await.unwrap();
+        assert_eq!(
+            stub.targets()[1],
+            "GET /v2/1010/zones/example.com/records?name=_acme-challenge&type=TXT&\
+             per_page=100&page=1"
+        );
+
+        let stub = Stub::start(vec![
+            duplicate(),
+            page(json!([{"id": 3, "content": "other"}]), 1),
+        ])
+        .await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(
+            error.contains("already exists") && error.contains("carries no such value"),
+            "{error}"
+        );
+
+        let stub = Stub::start(vec![duplicate(), canned(500, json!({"message": "down"}))]).await;
+        let error = updater(&stub).upsert_txt(NAME, "digest").await.unwrap_err();
+        assert!(
+            error.contains("check for whether it exists anyway failed"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

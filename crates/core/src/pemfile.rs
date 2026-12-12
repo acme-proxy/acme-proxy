@@ -183,16 +183,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Warns when an operator-supplied private key is group- or world-readable.
+/// Warns when an operator-supplied private key, or a file holding any other
+/// secret, is group- or world-readable.
 ///
 /// Loading it anyway is deliberate — refusing to start over file permissions
 /// would be a poor trade — but it should never pass unremarked. `event` names the
 /// subsystem, so a log line says *which* key is exposed.
 ///
 /// This is the **one** place `event` is not a bare string literal, and the only
-/// exemption `tests/logging_convention.rs` grants: four subsystems share one
-/// warning rather than writing it out four times. Every caller passes
-/// `<subsystem>_key_permissive`.
+/// exemption `tests/logging_convention.rs` grants: every subsystem holding a
+/// secret on disk shares one warning rather than writing it out again. Every
+/// caller passes a literal `<subsystem>_…_permissive`.
 pub fn warn_if_key_is_readable(event: &'static str, path: &Path) {
     #[cfg(unix)]
     {
@@ -204,7 +205,7 @@ pub fn warn_if_key_is_readable(event: &'static str, path: &Path) {
                       outcome = "advisory",
                       file_path = ?path,
                       mode = format!("{:o}", metadata.permissions().mode() & 0o777),
-                      "private key is readable beyond its owner");
+                      "secret is readable beyond its owner");
             }
         }
     }

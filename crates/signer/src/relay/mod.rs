@@ -124,6 +124,9 @@ struct Inner {
     /// name, and under every other strategy. Beside the strategy for the same
     /// reason as `dns01_propagation`.
     dns01_alias: Option<String>,
+    /// Retractions a dropped `dns01` attempt left running; see
+    /// [`flow::PendingRetractions`].
+    dns01_retractions: Arc<flow::PendingRetractions>,
     poll: PollConfig,
     /// `signer.relay.leaf_validity`, when set: the lifetime every upstream
     /// order asks for as its `notAfter`. See [`upstream_not_after`].
@@ -283,6 +286,7 @@ impl RelaySigner {
             strategy,
             dns01_propagation,
             dns01_alias,
+            dns01_retractions: Arc::default(),
             poll,
             leaf_validity,
             notifiers: parts.notifiers.clone(),

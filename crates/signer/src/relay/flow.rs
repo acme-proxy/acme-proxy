@@ -611,7 +611,13 @@ async fn answer_dns01(
         pending.push(dns01_record(inner, &thumbprint, authz_url, &authz)?);
     }
 
-    let mut published = PublishedRecords::new(updater.clone());
+    // A retraction an earlier attempt's drop handed to the runtime may still
+    // be running, for the very values about to be published again (an
+    // authorization never triggered is still `pending`, with the same token).
+    // Landing after this attempt's publish, it would delete the record the
+    // upstream is about to look for. So it finishes first.
+    inner.dns01_retractions.settled().await;
+    let mut published = PublishedRecords::new(updater.clone(), inner.dns01_retractions.clone());
     let mut outcome = Ok(());
     for record in &pending {
         // Owed a retraction *before* the write: a publish that answered an
@@ -647,19 +653,32 @@ async fn answer_dns01(
 /// for http-01: the job runner's per-attempt timeout **drops the future
 /// mid-wait**, and the next attempt skips an authorization that is no longer
 /// `pending`, so nothing else would ever retract the record. A drop cannot
-/// await, so it hands the retraction to the runtime.
-struct PublishedRecords {
+/// await, so it hands the retraction to the runtime, and registers it in
+/// [`PendingRetractions`] for the next attempt to wait out.
+pub(super) struct PublishedRecords {
     updater: Arc<dyn dns01::DnsUpdater>,
+    retractions: Arc<PendingRetractions>,
     /// `(name, value, identifier)` of every record owed a retraction.
     records: Vec<(String, String, String)>,
 }
 
 impl PublishedRecords {
-    fn new(updater: Arc<dyn dns01::DnsUpdater>) -> Self {
+    pub(super) fn new(
+        updater: Arc<dyn dns01::DnsUpdater>,
+        retractions: Arc<PendingRetractions>,
+    ) -> Self {
         Self {
             updater,
+            retractions,
             records: Vec::new(),
         }
+    }
+
+    /// [`PublishedRecords::add`] without a [`Dns01Record`], for a test.
+    #[cfg(test)]
+    pub(super) fn add_record(&mut self, name: &str, value: &str, identifier: &str) {
+        self.records
+            .push((name.to_string(), value.to_string(), identifier.to_string()));
     }
 
     fn add(&mut self, record: &Dns01Record) {
@@ -685,7 +704,44 @@ impl Drop for PublishedRecords {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let updater = self.updater.clone();
             let records = std::mem::take(&mut self.records);
-            runtime.spawn(async move { retract_records(updater.as_ref(), records).await });
+            self.retractions.push(
+                runtime.spawn(async move { retract_records(updater.as_ref(), records).await }),
+            );
+        }
+    }
+}
+
+/// The retractions dropped attempts handed to the runtime, one set per relay
+/// backend, so the next attempt can wait for them before it publishes.
+///
+/// Values are the same from one attempt to the next (the token and the
+/// account do not change), and every provider deletes by value: a retraction
+/// still running when the next attempt publishes could remove the fresh
+/// record (Route 53's read-modify-write takes seconds). Within one process
+/// this closes it. Another worker picking up the job is behind the job's
+/// retry backoff, which is longer than a retraction's few provider calls.
+#[derive(Default)]
+pub(super) struct PendingRetractions(std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+impl PendingRetractions {
+    fn push(&self, retraction: tokio::task::JoinHandle<()>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(retraction);
+    }
+
+    /// Waits for every retraction registered so far.
+    pub(super) async fn settled(&self) {
+        let retractions = std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for retraction in retractions {
+            // A retraction that panicked has nothing left to wait for.
+            let _ = retraction.await;
         }
     }
 }

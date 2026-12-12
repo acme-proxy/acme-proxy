@@ -1,8 +1,10 @@
 //! Linode's (Akamai Cloud's) domains API: a bearer token, records named by id.
 //!
 //! The zone is addressed by its numeric `domain_id`. A publish is one `POST`
-//! with a name relative to the zone; a retraction walks the domain's records,
-//! keeps the TXT records at this name holding this value, and deletes each.
+//! with a name relative to the zone; a retraction lists the TXT records at
+//! this name (`X-Filter` on `type` and `name`, both filterable per Linode's
+//! reference), keeps those holding this value, and deletes each. Filtered
+//! server-side, so a domain with thousands of records is not walked in full.
 //!
 //! **Linode is slow to serve a change**: its nameservers pick records up on a
 //! schedule, and certbot's plugin waits two minutes by default. Its minimum
@@ -12,14 +14,13 @@
 
 use async_trait::async_trait;
 use hickory_proto::rr::Name;
-use hyper::Method;
 use serde_json::{Value, json};
 
 use acme_proxy_core::config::LinodeConfig;
 use acme_proxy_net::http_client::Outbound;
 
-use super::api::{self, ApiClient, MAX_PAGES, Secret};
-use super::{DnsUpdater, bare, check_in_zone, relative_name, txt_eq, zone_name};
+use super::api::{self, ApiClient, Secret, TxtListing};
+use super::{DnsUpdater, bare, check_in_zone, relative_name, zone_name};
 
 const API_BASE: &str = "https://api.linode.com/v4";
 const PAGE_SIZE: u32 = 500;
@@ -73,17 +74,6 @@ impl LinodeUpdater {
     pub(crate) fn zone(&self) -> &Name {
         &self.zone
     }
-
-    async fn call(
-        &self,
-        method: Method,
-        url: &url::Url,
-        body: Option<Value>,
-    ) -> Result<Value, String> {
-        self.client
-            .bearer_json(&self.token, method, url, body, REFUSAL)
-            .await
-    }
 }
 
 #[async_trait]
@@ -94,66 +84,81 @@ impl DnsUpdater for LinodeUpdater {
 
     async fn upsert_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
+        let relative = relative_name(&self.zone, &name);
         let body = json!({
             "type": "TXT",
-            "name": relative_name(&self.zone, &name),
+            "name": relative,
             "target": value,
             "ttl_sec": RECORD_TTL,
         });
-        let url = api::url_with(&self.records, &[])?;
-        self.call(Method::POST, &url, Some(body)).await?;
-        Ok(())
+        self.over_listing(&name, Op::Publish(body, value)).await
     }
 
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
         let name = check_in_zone(&self.zone, name)?;
-        let relative = relative_name(&self.zone, &name);
-        let full = bare(&name);
-        let mut ids = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let mut url = api::url_with(&self.records, &[])?;
-            url.query_pairs_mut()
-                .append_pair("page", &page.to_string())
-                .append_pair("page_size", &PAGE_SIZE.to_string());
-            let answer = self.call(Method::GET, &url, None).await?;
-            let listed = answer["data"]
-                .as_array()
-                .ok_or_else(|| format!("{url} named no `data` array"))?;
-            for record in listed {
-                let ours = record["type"] == "TXT"
-                    // Relative is what Linode takes; its reference does not say
-                    // what it lists, so the full name counts too.
-                    && record["name"].as_str().is_some_and(|name| {
-                        name.eq_ignore_ascii_case(&relative)
-                            || name.trim_end_matches('.').eq_ignore_ascii_case(&full)
-                    })
-                    && record["target"]
-                        .as_str()
-                        .is_some_and(|target| txt_eq(target, value));
-                if ours {
-                    let id = record["id"]
-                        .as_u64()
-                        .ok_or_else(|| format!("{url} listed a record with no numeric id"))?;
-                    ids.push(id.to_string());
-                }
+        self.over_listing(&name, Op::Retract(value)).await
+    }
+}
+
+/// Linode says how many pages there are.
+fn last_page(answer: &Value, page: u32) -> bool {
+    u64::from(page) >= answer["pages"].as_u64().unwrap_or(1)
+}
+
+/// What is done over the listing of one name's TXT records.
+enum Op<'v> {
+    /// A publish of this body, holding this value.
+    Publish(Value, &'v str),
+    /// A retraction of this value.
+    Retract(&'v str),
+}
+
+impl LinodeUpdater {
+    /// Runs `op` over the listing of the TXT records at `name`.
+    async fn over_listing(&self, name: &Name, op: Op<'_>) -> Result<(), String> {
+        let relative = relative_name(&self.zone, name);
+        let full = bare(name);
+        let filter = json!({"type": "TXT", "name": relative}).to_string();
+        let headers = [("x-filter", filter.as_str())];
+        let page_size = PAGE_SIZE.to_string();
+        let query = [("page_size", page_size.as_str())];
+        // Checked again: the filter narrows the listing, and this is what
+        // decides a deletion. Relative is what Linode takes; its reference
+        // does not say what it lists, so the full name counts too.
+        let ours = |record: &Value| {
+            record["type"] == "TXT"
+                && record["name"].as_str().is_some_and(|listed| {
+                    listed.eq_ignore_ascii_case(&relative)
+                        || listed.trim_end_matches('.').eq_ignore_ascii_case(&full)
+                })
+        };
+        let listing = TxtListing {
+            provider: "linode",
+            collection: &self.records,
+            shown: &full,
+            query: &query,
+            headers: &headers,
+            page_parameter: "page",
+            items: "data",
+            content: "target",
+            ours: &ours,
+            last_page: &last_page,
+            pointers: REFUSAL,
+        };
+        match op {
+            Op::Publish(body, value) => {
+                self.client
+                    .publish_txt(&self.token, &listing, body, value)
+                    .await
             }
-            if u64::from(page) >= answer["pages"].as_u64().unwrap_or(1) {
-                for id in &ids {
-                    let url = api::url_with(&self.records, &[id])?;
-                    self.call(Method::DELETE, &url, None).await?;
-                }
-                return Ok(());
-            }
+            Op::Retract(value) => self.client.retract_txt(&self.token, &listing, value).await,
         }
-        Err(format!(
-            "{} lists more than {MAX_PAGES} pages of records; refusing to walk them",
-            self.records
-        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::api::MAX_PAGES;
     use super::super::stub::{Stub, json as canned};
     use super::*;
 
@@ -225,6 +230,23 @@ mod tests {
         );
     }
 
+    /// A refused publish whose value is listed at the name anyway succeeds,
+    /// the listing filtered as a retraction's is.
+    #[tokio::test]
+    async fn a_refused_publish_of_a_value_already_there_succeeds() {
+        let stub = Stub::start(vec![
+            canned(400, json!({"errors": [{"reason": "duplicate"}]})),
+            page(
+                json!([{"id": 4, "type": "TXT", "name": "_acme-challenge", "target": "digest"}]),
+                1,
+                1,
+            ),
+        ])
+        .await;
+        updater(&stub).upsert_txt(NAME, "digest").await.unwrap();
+        assert!(stub.requests()[1].header("x-filter").is_some());
+    }
+
     #[tokio::test]
     async fn a_refusal_quotes_linode() {
         let stub = Stub::start(vec![canned(
@@ -236,7 +258,8 @@ mod tests {
         assert!(error.contains("Invalid target"), "{error}");
     }
 
-    /// Only TXT records at this name holding this value, across pages.
+    /// Only TXT records at this name holding this value, across pages, the
+    /// listing filtered by Linode and checked again here.
     #[tokio::test]
     async fn a_retraction_deletes_only_its_own_records() {
         let stub = Stub::start(vec![
@@ -267,8 +290,13 @@ mod tests {
         let targets = stub.targets();
         assert_eq!(
             targets[0],
-            "GET /v4/domains/1234/records?page=1&page_size=500"
+            "GET /v4/domains/1234/records?page_size=500&page=1"
         );
+        // Narrowed server-side to this name's TXT records, every page.
+        for listing in &stub.requests()[..2] {
+            let filter: Value = serde_json::from_str(listing.header("x-filter").unwrap()).unwrap();
+            assert_eq!(filter, json!({"type": "TXT", "name": "_acme-challenge"}));
+        }
         assert_eq!(targets[2], "DELETE /v4/domains/1234/records/1");
         assert_eq!(targets[3], "DELETE /v4/domains/1234/records/5");
         assert_eq!(targets[4], "DELETE /v4/domains/1234/records/6");

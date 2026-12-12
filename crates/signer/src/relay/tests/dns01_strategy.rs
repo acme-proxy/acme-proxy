@@ -26,6 +26,8 @@ struct RecordingUpdater {
     fail_applied: bool,
     /// Never answer `await_applied`, so the attempt runs into its lease.
     hang_applied: bool,
+    /// How long a retraction takes, as a provider's read-modify-write does.
+    delete_delay: Option<Duration>,
 }
 
 impl RecordingUpdater {
@@ -56,6 +58,9 @@ impl dns01::DnsUpdater for RecordingUpdater {
     }
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
         self.events.lock().unwrap().push(format!("delete {name}"));
+        if let Some(delay) = self.delete_delay {
+            tokio::time::sleep(delay).await;
+        }
         if self.fail_delete {
             return Err("the record is stuck".to_string());
         }
@@ -866,6 +871,36 @@ async fn an_attempt_cut_off_by_its_lease_still_retracts_its_records() {
     assert_eq!(upstream.challenge_triggered(), 0);
 }
 
+/// A retraction a dropped attempt left running is waited for before the next
+/// attempt publishes. Both carry the same value (same token, same account),
+/// and every provider deletes by value, so a retraction landing after the
+/// next publish would delete the record the upstream is about to look for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_attempts_retraction_is_waited_for() {
+    let updater = Arc::new(RecordingUpdater {
+        delete_delay: Some(Duration::from_millis(200)),
+        ..RecordingUpdater::default()
+    });
+    let retractions = Arc::new(flow::PendingRetractions::default());
+    let mut dropped = flow::PublishedRecords::new(updater.clone(), retractions.clone());
+    dropped.add_record("_acme-challenge.example.com.", "value", "example.com");
+    drop(dropped);
+    assert!(updater.deleted.lock().unwrap().is_empty());
+
+    retractions.settled().await;
+    assert_eq!(
+        *updater.deleted.lock().unwrap(),
+        vec![(
+            "_acme-challenge.example.com.".to_string(),
+            "value".to_string()
+        )]
+    );
+    // Waited for once: the next attempt does not wait again.
+    tokio::time::timeout(Duration::from_millis(50), retractions.settled())
+        .await
+        .unwrap();
+}
+
 /// A rejected trigger stops the rest — once one authorization is `invalid` so
 /// is the order — and every record is still retracted.
 #[tokio::test(flavor = "multi_thread")]
@@ -957,6 +992,46 @@ async fn an_authorization_already_valid_is_skipped() {
             "delete _acme-challenge.name2.example.com.",
         ]
     );
+}
+
+/// Every authorization already proved (a re-run after a restart): nothing
+/// is published, waited for, triggered or retracted, and the order issues.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_with_nothing_left_to_prove_touches_no_record() {
+    let updater = Arc::new(RecordingUpdater::default());
+    let upstream = run_order(
+        Script {
+            prevalidated: 1,
+            ..Script::default()
+        },
+        updater.clone(),
+        OrderStatus::Valid,
+    )
+    .await;
+    assert_eq!(upstream.challenge_triggered(), 0);
+    assert!(updater.events().is_empty(), "{:?}", updater.events());
+}
+
+/// Dropped where no runtime runs (a backend torn down after its runtime),
+/// the guard can spawn nothing: it neither panics nor registers a
+/// retraction for the next attempt to wait on.
+#[test]
+fn records_dropped_without_a_runtime_neither_panic_nor_register() {
+    let updater = Arc::new(RecordingUpdater::default());
+    let retractions = Arc::new(flow::PendingRetractions::default());
+    let mut dropped = flow::PublishedRecords::new(updater.clone(), retractions.clone());
+    dropped.add_record("_acme-challenge.example.com.", "value", "example.com");
+    drop(dropped);
+    assert!(updater.deleted.lock().unwrap().is_empty());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_millis(50), retractions.settled())
+                .await
+                .unwrap();
+        });
 }
 
 /// A record that cannot be removed is a warning, not a failed issuance: the

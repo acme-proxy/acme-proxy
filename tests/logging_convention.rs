@@ -107,7 +107,7 @@ const SUBSYSTEMS: &[&str] = &[
 const OUTCOMES: &[&str] = &["success", "failure", "progress", "advisory"];
 
 /// `pemfile::warn_if_key_is_readable` takes its event name as a `&'static str`
-/// so four subsystems share one warning. The only place `event` is not a bare
+/// so every subsystem holding a secret on disk shares one warning. The only place `event` is not a bare
 /// literal, and the reasoning is in that function's doc comment.
 const NON_LITERAL_EVENT_EXEMPT: &str = "crates/core/src/pemfile.rs";
 

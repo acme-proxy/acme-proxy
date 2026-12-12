@@ -423,6 +423,34 @@ mod tests {
             .await;
     }
 
+    /// A publish lost in transport (the record may have landed before the
+    /// connection broke) is checked like a refusal: the value found means
+    /// success, and a check that fails too reports both failures.
+    #[tokio::test]
+    async fn a_publish_lost_in_transport_is_checked() {
+        use super::super::stub::broken;
+        let found = json!([{"id": "rec-1", "content": "\"digest\""}]);
+        let stub = Stub::start(vec![broken(), ok(found)]).await;
+        updater(&stub)
+            .await
+            .upsert_txt(NAME, "digest")
+            .await
+            .unwrap();
+        stub.assert_spent();
+
+        let stub = Stub::start(vec![broken(), broken()]).await;
+        let error = updater(&stub)
+            .await
+            .upsert_txt(NAME, "digest")
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("the check for whether it exists anyway failed"),
+            "{error}"
+        );
+        assert!(error.starts_with("POST "), "{error}");
+    }
+
     /// A refusal names Cloudflare's code and is followed by one check, which
     /// finds nothing: the record really was not published.
     #[tokio::test]

@@ -86,7 +86,7 @@ mod stub;
 pub use rfc2136::Rfc2136Updater;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use hickory_proto::rr::Name;
@@ -118,6 +118,15 @@ pub trait DnsUpdater: Send + Sync {
     /// at `name` — another authorization's, or another order's for the same
     /// name — survives. Retracting a value that is not there is not an error.
     ///
+    /// By value means the same value published twice is retracted by either.
+    /// That is the case for two attempts at one upstream authorization (same
+    /// token, same account), which `super::flow` orders: an attempt waits for
+    /// the retractions a dropped one left running. It is also the case when an
+    /// upstream hands one pending authorization to two concurrent orders, which
+    /// nothing here can order: the first order's cleanup may remove the
+    /// record the second is still waiting on, and that order then fails its
+    /// validation.
+    ///
     /// Best-effort: the relay logs a failure and carries on, because a leftover
     /// challenge record is untidy rather than harmful.
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String>;
@@ -141,6 +150,85 @@ pub trait DnsUpdater: Send + Sync {
 pub(crate) struct Settle {
     pub(crate) interval: Duration,
     pub(crate) timeout: Duration,
+}
+
+/// The changes a provider submitted and has not yet seen applied, by
+/// `(name, value)`, each with when it was submitted: what `route53` and
+/// `google` keep between `upsert_txt` and `await_applied`.
+#[derive(Debug, Default)]
+pub(crate) struct PendingChanges(
+    std::sync::Mutex<std::collections::HashMap<(String, String), (String, Instant)>>,
+);
+
+impl PendingChanges {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, String), (String, Instant)>>
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The change `id` publishing `value` at `fqdn`, submitted now.
+    pub(crate) fn submitted(&self, fqdn: &str, value: &str, id: String) {
+        self.lock()
+            .insert((fqdn.to_string(), value.to_string()), (id, Instant::now()));
+    }
+
+    /// Whether no change is held.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    /// The change publishing `value` at `fqdn`, and when it was submitted, now
+    /// no longer held: awaited, or retracted with its record (so a change
+    /// never awaited is not kept for the process's life).
+    pub(crate) fn take(&self, fqdn: &str, value: &str) -> Option<(String, Instant)> {
+        self.lock().remove(&(fqdn.to_string(), value.to_string()))
+    }
+}
+
+/// Polls the change `id` until `applied` answers `true`, every
+/// `settle.interval`, until `settle.timeout` after it was `submitted`.
+///
+/// From the submission rather than from this call: the relay awaits a
+/// batch's changes one after another, all submitted together, so the batch
+/// waits at most one `poll_timeout`, not one per record.
+pub(crate) async fn await_change<F, Fut>(
+    settle: Settle,
+    submitted: Instant,
+    provider: &'static str,
+    fqdn: &str,
+    id: &str,
+    pending: &str,
+    mut applied: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, String>>,
+{
+    let deadline = submitted + settle.timeout;
+    loop {
+        if applied().await? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "change {id} for {fqdn} was still {pending} {:?} after it was submitted",
+                settle.timeout
+            ));
+        }
+        tracing::debug!(
+            event = "signer_relay_dns_01_change_awaited",
+            outcome = "progress",
+            provider = provider,
+            name = %fqdn,
+            change_id = %id,
+        );
+        tokio::time::sleep(settle.interval).await;
+    }
 }
 
 /// The selected provider, built from `cfg`, and the absolute record name every
@@ -393,6 +481,71 @@ pub fn alias_record_name(alias: &str) -> anyhow::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider whose write is live when it returns overrides nothing:
+    /// `await_applied` answers at once, whatever it is asked.
+    #[tokio::test]
+    async fn the_default_wait_has_nothing_to_wait_for() {
+        struct Immediate;
+        #[async_trait]
+        impl DnsUpdater for Immediate {
+            fn provider(&self) -> &'static str {
+                "immediate"
+            }
+            async fn upsert_txt(&self, _: &str, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+            async fn delete_txt(&self, _: &str, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        assert_eq!(
+            Immediate.await_applied("not even a name", "v").await,
+            Ok(())
+        );
+    }
+
+    /// A change waits until `poll_timeout` after it was **submitted**, not
+    /// after the wait began: a batch awaited one record after another waits
+    /// one budget in all. A change submitted longer ago than the budget is
+    /// looked at once, then given up on.
+    #[tokio::test]
+    async fn a_change_waits_from_its_submission_not_from_the_call() {
+        let settle = Settle {
+            interval: Duration::from_millis(1),
+            timeout: Duration::from_secs(60),
+        };
+        let Some(submitted) = Instant::now().checked_sub(Duration::from_secs(61)) else {
+            return;
+        };
+        let mut polls = 0;
+        let error = await_change(settle, submitted, "stub", "n.", "C1", "pending", || {
+            polls += 1;
+            async { Ok(false) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(polls, 1);
+        assert!(error.contains("still pending 60s after"), "{error}");
+
+        let mut polls = 0;
+        await_change(
+            settle,
+            Instant::now(),
+            "stub",
+            "n.",
+            "C1",
+            "pending",
+            || {
+                polls += 1;
+                let done = polls == 3;
+                async move { Ok(done) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(polls, 3);
+    }
 
     /// The alias is a domain: `_acme-challenge.` is added once, the result is
     /// absolute with or without a trailing dot, and empty means "off".
