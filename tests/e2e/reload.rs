@@ -18,7 +18,7 @@
 //! `[endpoints.extra]` section, and `database.url` — the one key that is still
 //! refused.
 
-use crate::common::Lab;
+use crate::common::{Lab, directory};
 
 /// Fetches a URL from a container that has an HTTP client.
 ///
@@ -40,17 +40,6 @@ async fn fetch(lab: &Lab, url: &str) -> (bool, String) {
         )
         .await;
     (ok, stdout)
-}
-
-/// Reads the default endpoint's directory object, which must always be there.
-///
-/// `Lab::proxy_url` is already that **directory** URL (that is what a client
-/// takes as `--server`), so it is fetched as-is rather than with a path
-/// appended.
-async fn directory(lab: &Lab) -> String {
-    let (ok, body) = fetch(lab, &lab.proxy_url).await;
-    assert!(ok, "fetching the directory failed");
-    body
 }
 
 /// The `{scheme}://{host}:{port}` the lab's directory URL sits under.
@@ -223,11 +212,16 @@ async fn test_an_endpoint_mounts_and_a_frozen_key_is_refused() {
     )
     .await;
     // Not `reloads_reach`, which treats a refusal as fatal — a refusal is the
-    // point here. Give it time to be logged, then assert nothing moved.
+    // point here. Wait for it to be logged, then assert nothing moved.
     lab.exec_in(&lab.proxy, "kill -HUP 1").await;
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-    let logs = lab.get_proxy_logs().await;
+    let mut logs = String::new();
+    for _ in 0..100 {
+        logs = lab.get_proxy_logs().await;
+        if logs.contains("server_config_reload_refused") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert!(
         logs.contains("server_config_reload_refused"),
         "moving the database of a running server must be refused: {logs}"
@@ -243,4 +237,56 @@ async fn test_an_endpoint_mounts_and_a_frozen_key_is_refused() {
         1,
         "and must not restart the process"
     );
+}
+
+/// The drop-in directory is listed again on every `SIGHUP`, read in file-name
+/// order with the later file winning, and an endpoint is unmounted by the file
+/// that declared it going away.
+///
+/// `config.d/` sits beside the working directory (`/data/config.d`), which is
+/// where the image's `WORKDIR` puts it. Two files set `meta.website`; the one
+/// whose name sorts later must win whichever was written last, so they are
+/// written in the opposite order.
+#[tokio::test]
+#[ignore]
+async fn test_drop_ins_are_ordered_and_an_endpoint_unmounts() {
+    let lab = Lab::new(vec![]).await;
+    let extra = format!("{}/endpoint/extra/directory", base(&lab));
+
+    lab.exec_in(
+        &lab.proxy,
+        "mkdir -p /data/config.d \
+         && printf '[meta]\\nwebsite = \"https://later.example\"\\n' > /data/config.d/20-later.toml \
+         && printf '[meta]\\nwebsite = \"https://earlier.example\"\\n\
+         [endpoints.extra]\\nenabled = true\\n' > /data/config.d/10-earlier.toml",
+    )
+    .await;
+    reloads_reach(&lab, 1).await;
+
+    let dir = directory(&lab).await;
+    assert!(
+        dir.contains("https://later.example"),
+        "the later file name must win, not the later write: {dir}"
+    );
+    let (ok, _) = fetch(&lab, &extra).await;
+    assert!(ok, "the endpoint a drop-in declares must serve");
+
+    // The file that declared the endpoint goes; the other stays.
+    lab.exec_in(&lab.proxy, "rm /data/config.d/10-earlier.toml")
+        .await;
+    reloads_reach(&lab, 2).await;
+
+    let (ok, _) = fetch(&lab, &extra).await;
+    assert!(
+        !ok,
+        "an endpoint whose drop-in was removed must stop serving"
+    );
+    assert!(directory(&lab).await.contains("https://later.example"));
+    let logs = lab.get_proxy_logs().await;
+    assert!(
+        logs.contains("endpoint_unmounted"),
+        "the unmount must be logged: {logs}"
+    );
+    let (ok, _) = fetch(&lab, &lab.proxy_url).await;
+    assert!(ok, "the endpoint that was never touched keeps serving");
 }

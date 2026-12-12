@@ -1,3 +1,4 @@
+use crate::common::LAB_TSIG_SECRET;
 use crate::common::Lab;
 
 #[tokio::test]
@@ -24,7 +25,7 @@ async fn test_dns_01_order() {
 dns_rfc2136_server = {1}
 dns_rfc2136_port = 53
 dns_rfc2136_name = tsig-key.
-dns_rfc2136_secret = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+dns_rfc2136_secret = {secret}
 dns_rfc2136_algorithm = HMAC-SHA256
 INI
         chmod 600 /tmp/certbot/rfc2136.ini
@@ -35,7 +36,9 @@ INI
             -d dns01-certbot.lab --non-interactive
         test -f /tmp/certbot/config/live/dns01-certbot.lab/fullchain.pem
     "#,
-        lab.proxy_url, dns_ip
+        lab.proxy_url,
+        dns_ip,
+        secret = LAB_TSIG_SECRET
     );
 
     lab.exec_in(&lab.certbot, &certbot_script).await;
@@ -48,7 +51,7 @@ INI
 dns_rfc2136_server = {1}
 dns_rfc2136_port = 53
 dns_rfc2136_name = tsig-key.
-dns_rfc2136_secret = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+dns_rfc2136_secret = {secret}
 dns_rfc2136_algorithm = HMAC-SHA256
 INI
         chmod 600 /tmp/certbot/rfc2136.ini
@@ -59,7 +62,9 @@ INI
             -d "*.wild.lab" --non-interactive
         test -f /tmp/certbot/config/live/wild.lab/fullchain.pem
     "#,
-        lab.proxy_url, dns_ip
+        lab.proxy_url,
+        dns_ip,
+        secret = LAB_TSIG_SECRET
     );
 
     lab.exec_in(&lab.certbot, &certbot_wildcard_script).await;
@@ -70,7 +75,7 @@ INI
         mkdir -p /tmp/acme-sh
         export NSUPDATE_SERVER="{1}"
         export NSUPDATE_KEY="/tmp/acme-sh/tsig.key"
-        echo "key \"tsig-key.\" {{ algorithm hmac-sha256; secret \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"; }};" > /tmp/acme-sh/tsig.key
+        echo "key \"tsig-key.\" {{ algorithm hmac-sha256; secret \"{secret}\"; }};" > /tmp/acme-sh/tsig.key
         acme.sh --issue \
             --server {0} \
             --home /tmp/acme-sh \
@@ -78,7 +83,9 @@ INI
             --dnssleep 2 \
             -d dns01-acmesh.lab
     "#,
-        lab.proxy_url, dns_ip
+        lab.proxy_url,
+        dns_ip,
+        secret = LAB_TSIG_SECRET
     );
 
     lab.exec_in(&lab.acme_sh, &acmesh_script).await;

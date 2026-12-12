@@ -1,6 +1,9 @@
 #[path = "e2e/common.rs"]
 pub mod common;
 
+#[path = "e2e/images.rs"]
+mod images;
+
 #[path = "e2e/http_01.rs"]
 mod http_01;
 
@@ -18,6 +21,15 @@ mod filters;
 
 #[path = "e2e/ari.rs"]
 mod ari;
+
+#[path = "e2e/acme_profiles.rs"]
+mod acme_profiles;
+
+#[path = "e2e/listener_cert.rs"]
+mod listener_cert;
+
+#[path = "e2e/roles.rs"]
+mod roles;
 
 #[path = "e2e/certbot.rs"]
 mod certbot;

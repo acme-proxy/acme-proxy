@@ -1,4 +1,6 @@
+use crate::common::LAB_TSIG_SECRET;
 use crate::common::Lab;
+use crate::common::{certbot_order, require_issued};
 
 #[tokio::test]
 #[ignore]
@@ -13,36 +15,16 @@ async fn test_relay_signer_bypass_order() {
             ),
             ("ACME_PROXY_SIGNER__RELAY__CHALLENGE_STRATEGY", "bypass"),
         ],
-        vec![("ACME_PROXY_ENDPOINTS__DEFAULT__CA_TYPE", "local")],
+        vec![],
     )
     .await;
 
     println!("PROXY LOGS: {}", lab.get_proxy_logs().await);
     println!("UPSTREAM LOGS: {}", lab.get_proxy_upstream_logs().await);
 
-    let certbot_script = format!(
-        r#"
-        set -e
-        mkdir -p /tmp/webroot
-        certbot register \
-            --agree-tos --email test@example.com \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive
-        certbot certonly \
-            --domains example.com \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive \
-            --webroot --webroot-path /tmp/webroot
-        cp /tmp/certbot/config/live/example.com/fullchain.pem /tmp/fullchain.pem
-    "#,
-        lab.proxy_url
-    );
+    require_issued(&lab, certbot_order(&lab, &["example.com"]).await).await;
 
-    lab.exec_in(&lab.certbot, &certbot_script).await;
-
-    let (success, out, _) = lab.exec_in_with_output(&lab.certbot, "openssl x509 -in /tmp/fullchain.pem -noout -issuer 2>/dev/null | tr -d '\\r' | tail -n 1").await;
+    let (success, out, _) = lab.exec_in_with_output(&lab.certbot, "openssl x509 -in /tmp/certbot/config/live/example.com/fullchain.pem -noout -issuer 2>/dev/null | tr -d '\\r' | tail -n 1").await;
     assert!(success, "Failed to get issuer");
     let issuer = out.trim();
 
@@ -97,7 +79,7 @@ async fn test_relay_signer_dns_01() {
             ),
             (
                 "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET",
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                LAB_TSIG_SECRET,
             ),
             (
                 "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM",
@@ -116,36 +98,7 @@ async fn test_relay_signer_dns_01() {
 
     println!("PROXY LOGS:\n{}", lab.get_proxy_logs().await);
 
-    let certbot_script = format!(
-        r#"
-        set -e
-        mkdir -p /tmp/webroot
-        certbot register \
-            --agree-tos --email test@example.com \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive
-        certbot certonly \
-            --domains signer-dns01.lab \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive \
-            --webroot --webroot-path /tmp/webroot
-    "#,
-        lab.proxy_url
-    );
-
-    let (success, out, err) = lab.exec_in_with_output(&lab.certbot, &certbot_script).await;
-    if !success {
-        println!("Certbot Stdout:\n{}", out);
-        println!("Certbot Stderr:\n{}", err);
-        println!("PROXY LOGS ON FAILURE:\n{}", lab.get_proxy_logs().await);
-        println!(
-            "UPSTREAM LOGS ON FAILURE:\n{}",
-            lab.get_proxy_upstream_logs().await
-        );
-        panic!("Certbot failed");
-    }
+    require_issued(&lab, certbot_order(&lab, &["signer-dns01.lab"]).await).await;
 
     let proxy_logs = lab.get_proxy_logs().await;
     assert!(
@@ -198,7 +151,7 @@ async fn test_relay_signer_dns_01_alias() {
             ),
             (
                 "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET",
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                LAB_TSIG_SECRET,
             ),
             (
                 "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM",
@@ -222,36 +175,7 @@ async fn test_relay_signer_dns_01_alias() {
     )
     .await;
 
-    let certbot_script = format!(
-        r#"
-        set -e
-        mkdir -p /tmp/webroot
-        certbot register \
-            --agree-tos --email test@example.com \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive
-        certbot certonly \
-            --domains signer-alias.lab \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive \
-            --webroot --webroot-path /tmp/webroot
-    "#,
-        lab.proxy_url
-    );
-
-    let (success, out, err) = lab.exec_in_with_output(&lab.certbot, &certbot_script).await;
-    if !success {
-        println!("Certbot Stdout:\n{}", out);
-        println!("Certbot Stderr:\n{}", err);
-        println!("PROXY LOGS ON FAILURE:\n{}", lab.get_proxy_logs().await);
-        println!(
-            "UPSTREAM LOGS ON FAILURE:\n{}",
-            lab.get_proxy_upstream_logs().await
-        );
-        panic!("Certbot failed");
-    }
+    require_issued(&lab, certbot_order(&lab, &["signer-alias.lab"]).await).await;
 
     let proxy_logs = lab.get_proxy_logs().await;
     assert!(
@@ -307,36 +231,7 @@ async fn test_relay_signer_http_01() {
     let proxy_ip = Lab::get_ip(lab.proxy.id(), &lab.network).await;
     lab.dns_add_a("signer-http01.lab", &proxy_ip).await;
 
-    let certbot_script = format!(
-        r#"
-        set -e
-        mkdir -p /tmp/webroot
-        certbot register \
-            --agree-tos --email test@example.com \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive
-        certbot certonly \
-            --domains signer-http01.lab \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive \
-            --webroot --webroot-path /tmp/webroot
-    "#,
-        lab.proxy_url
-    );
-
-    let (success, out, err) = lab.exec_in_with_output(&lab.certbot, &certbot_script).await;
-    if !success {
-        println!("Certbot Stdout:\n{}", out);
-        println!("Certbot Stderr:\n{}", err);
-        println!("PROXY LOGS ON FAILURE:\n{}", lab.get_proxy_logs().await);
-        println!(
-            "UPSTREAM LOGS ON FAILURE:\n{}",
-            lab.get_proxy_upstream_logs().await
-        );
-        panic!("Certbot failed");
-    }
+    require_issued(&lab, certbot_order(&lab, &["signer-http01.lab"]).await).await;
 
     let proxy_logs = lab.get_proxy_logs().await;
     assert!(
@@ -366,11 +261,11 @@ async fn test_relay_signer_http_01() {
 /// The lab's TSIG key in the form `nsupdate -k` reads, so the `script`
 /// provider's script finds its credential in a file of its own: its
 /// environment is cleared, and argv is visible to every process on the host.
-const DNS01_TSIG_KEY: &str = r#"key "tsig-key." {
-    algorithm hmac-sha256;
-    secret "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-};
-"#;
+fn dns01_tsig_key() -> String {
+    format!(
+        "key \"tsig-key.\" {{\n    algorithm hmac-sha256;\n    secret \"{LAB_TSIG_SECRET}\";\n}};\n"
+    )
+}
 
 /// A `script` DNS provider script, the shape `dns_providers.md` documents: it
 /// adds or removes exactly one value with `nsupdate` (which finds the zone by
@@ -425,48 +320,10 @@ async fn script_lab(script: &str, extra: &[(&str, &str)]) -> Lab {
         ],
         vec![
             ("/data/dns01.sh", script.as_bytes().to_vec()),
-            ("/data/dns01-tsig.key", DNS01_TSIG_KEY.as_bytes().to_vec()),
+            ("/data/dns01-tsig.key", dns01_tsig_key().into_bytes()),
         ],
     )
     .await
-}
-
-/// Registers with certbot and orders `domains`; `(success, stdout, stderr)`.
-async fn certbot_order(lab: &Lab, domains: &[&str]) -> (bool, String, String) {
-    let domains: String = domains.iter().map(|d| format!(" --domains {d}")).collect();
-    let script = format!(
-        r#"
-        set -e
-        mkdir -p /tmp/webroot
-        certbot register \
-            --agree-tos --email test@example.com \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive
-        certbot certonly {1} \
-            --server {0} \
-            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --non-interactive \
-            --webroot --webroot-path /tmp/webroot
-    "#,
-        lab.proxy_url, domains
-    );
-    lab.exec_in_with_output(&lab.certbot, &script).await
-}
-
-/// Panics with every log that could explain why certbot did not get its
-/// certificate.
-async fn require_issued(lab: &Lab, (success, out, err): (bool, String, String)) {
-    if !success {
-        println!("Certbot Stdout:\n{out}");
-        println!("Certbot Stderr:\n{err}");
-        println!("PROXY LOGS ON FAILURE:\n{}", lab.get_proxy_logs().await);
-        println!(
-            "UPSTREAM LOGS ON FAILURE:\n{}",
-            lab.get_proxy_upstream_logs().await
-        );
-        panic!("Certbot failed");
-    }
 }
 
 /// The script's call log, one `action name value` per line.
@@ -544,7 +401,7 @@ async fn test_relay_signer_dns_01_script() {
 
 /// Two names in alias mode share one record name, so the script holds two
 /// values there at once — the add-one, remove-one contract against a real
-/// nameserver. Both are published before either is validated, and the
+/// nameserver. Both are published before either is retracted, and the
 /// propagation delay runs once for the order, not once per name.
 #[tokio::test]
 #[ignore]
@@ -561,6 +418,9 @@ async fn test_relay_signer_dns_01_script_shares_one_name() {
                 "delay",
             ),
             ("ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__DELAY", "2s"),
+            // One attempt: a retried one would add a publish/retract pair and
+            // the exact call sequence below would fail for the wrong reason.
+            ("ACME_PROXY_JOBS__MAX_ATTEMPTS", "1"),
         ],
     )
     .await;
@@ -618,14 +478,34 @@ async fn test_relay_signer_dns_01_script_gets_a_cleared_environment() {
     .await;
     require_issued(&lab, certbot_order(&lab, &["signer-env.lab"]).await).await;
 
-    let (_, env, _) = lab
+    let (ok, env, err) = lab
         .exec_in_with_output(&lab.proxy, "cat /tmp/dns01-env.txt")
         .await;
+    assert!(ok, "the script never wrote its environment: {err}");
     assert!(env.contains("ACME_PROXY_DNS01_ACTION=upsert"), "{env}");
     assert!(
         !env.contains("e2e-canary-token"),
         "the server's environment leaked into the script: {env}"
     );
+    // Nothing beyond `PATH` and the three documented variables, save what
+    // `sh` itself sets for the process it is (`PWD`, `SHLVL`, `_`).
+    const ALLOWED: &[&str] = &[
+        "PATH",
+        "ACME_PROXY_DNS01_ACTION",
+        "ACME_PROXY_DNS01_NAME",
+        "ACME_PROXY_DNS01_VALUE",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    ];
+    for line in env.lines().filter(|line| !line.is_empty()) {
+        let name = line.split_once('=').map_or(line, |(name, _)| name);
+        assert!(
+            ALLOWED.contains(&name),
+            "`{name}` reached the script, which starts from an empty environment:\n{env}"
+        );
+    }
 }
 
 /// A script that refuses fails the order with its own words, and the
@@ -659,47 +539,54 @@ async fn test_relay_signer_dns_01_script_failure() {
     );
 }
 
-/// `rfc2136.tsig_key_secret_file`: the TSIG secret read from a file (with the
-/// trailing newline an editor leaves) signs the update as the inline key does.
-#[tokio::test]
-#[ignore]
-async fn test_relay_signer_dns_01_tsig_secret_from_a_file() {
-    let lab = Lab::new_with_upstream_and_files(
-        vec![
-            ("ACME_PROXY_SIGNER__BACKEND", "relay"),
-            ("ACME_PROXY_SIGNER__RELAY__DIRECTORY_URL", "UPSTREAM_URL"),
-            (
-                "ACME_PROXY_SIGNER__RELAY__ACCOUNT_KEY_PATH",
-                "/tmp/upstream_account.key",
-            ),
-            ("ACME_PROXY_SIGNER__RELAY__CHALLENGE_STRATEGY", "dns01"),
-            (
-                "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER",
-                "DNS_SERVER_HOST:53",
-            ),
-            ("ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE", "lab."),
-            (
-                "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME",
-                "tsig-key.",
-            ),
-            (
-                "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE",
-                "/data/tsig.secret",
-            ),
-            ("ACME_PROXY_SIGNER__RELAY__POLL_INTERVAL", "500ms"),
-            ("ACME_PROXY_SIGNER__RELAY__POLL_TIMEOUT", "60s"),
-        ],
+/// A relaying lab whose `rfc2136` provider reads its TSIG secret from
+/// `/data/tsig.secret`, holding `secret`, with `extra` added to the
+/// downstream's environment.
+async fn tsig_file_lab(secret: &str, extra: &[(&str, &str)]) -> Lab {
+    let mut env = vec![
+        ("ACME_PROXY_SIGNER__BACKEND", "relay"),
+        ("ACME_PROXY_SIGNER__RELAY__DIRECTORY_URL", "UPSTREAM_URL"),
+        (
+            "ACME_PROXY_SIGNER__RELAY__ACCOUNT_KEY_PATH",
+            "/tmp/upstream_account.key",
+        ),
+        ("ACME_PROXY_SIGNER__RELAY__CHALLENGE_STRATEGY", "dns01"),
+        (
+            "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER",
+            "DNS_SERVER_HOST:53",
+        ),
+        ("ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE", "lab."),
+        (
+            "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME",
+            "tsig-key.",
+        ),
+        (
+            "ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE",
+            "/data/tsig.secret",
+        ),
+        ("ACME_PROXY_SIGNER__RELAY__POLL_INTERVAL", "500ms"),
+        ("ACME_PROXY_SIGNER__RELAY__POLL_TIMEOUT", "60s"),
+    ];
+    env.extend_from_slice(extra);
+    Lab::new_with_upstream_and_files(
+        env,
         vec![
             ("ACME_PROXY_CHALLENGE__ENABLED", "dns-01"),
             ("ACME_PROXY_CHALLENGE__BYPASS", "false"),
             ("ACME_PROXY_DNS__RESOLVER", "DNS_SERVER_HOST:53"),
         ],
-        vec![(
-            "/data/tsig.secret",
-            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n".to_vec(),
-        )],
+        // With the trailing newline an editor leaves.
+        vec![("/data/tsig.secret", format!("{secret}\n").into_bytes())],
     )
-    .await;
+    .await
+}
+
+/// `rfc2136.tsig_key_secret_file`: the TSIG secret read from a file (with the
+/// trailing newline an editor leaves) signs the update as the inline key does.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_tsig_secret_from_a_file() {
+    let lab = tsig_file_lab(LAB_TSIG_SECRET, &[]).await;
     require_issued(&lab, certbot_order(&lab, &["signer-tsig-file.lab"]).await).await;
     assert!(
         lab.get_proxy_upstream_logs()
@@ -710,6 +597,36 @@ async fn test_relay_signer_dns_01_tsig_secret_from_a_file() {
     assert_eq!(
         txt_at(&lab, "_acme-challenge.signer-tsig-file.lab").await,
         ""
+    );
+}
+
+/// The file's secret is what signs: a file holding another valid secret makes
+/// the nameserver refuse the update, the order fails saying so,
+/// and nothing is published for the upstream to find.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_tsig_wrong_secret_in_the_file_is_refused() {
+    // Valid base64 of the right length, but not the key BIND holds.
+    let wrong = "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTBmZWRjYmE5ODc2NTQzMjEw";
+    let lab = tsig_file_lab(wrong, &[("ACME_PROXY_JOBS__MAX_ATTEMPTS", "1")]).await;
+    let (success, _, _) = certbot_order(&lab, &["signer-tsig-wrong.lab"]).await;
+    assert!(!success, "certbot got a certificate no update could prove");
+
+    let proxy_logs = lab.get_proxy_logs().await;
+    let failure = proxy_logs
+        .lines()
+        .find(|line| line.contains("upstream_relay_failed"))
+        .unwrap_or_else(|| panic!("the relay never failed:\n{proxy_logs}"));
+    assert!(failure.contains("rejected the TSIG signature"), "{failure}");
+    assert_eq!(
+        txt_at(&lab, "_acme-challenge.signer-tsig-wrong.lab").await,
+        ""
+    );
+    assert!(
+        !lab.get_proxy_upstream_logs()
+            .await
+            .contains("challenge_dns_01_matched"),
+        "the upstream validated a record that was never published"
     );
 }
 
@@ -817,5 +734,70 @@ async fn test_relay_signer_dns_01_script_timeout_kills_it() {
     assert!(
         !processes.contains("sleep 300"),
         "the killed script is still running:\n{processes}"
+    );
+}
+
+/// Publishes like [`DNS01_SCRIPT`], then lingers three seconds after each
+/// publish; a retraction answers at once.
+const DNS01_SLOW_PUBLISH_SCRIPT: &str = r#"#!/bin/sh
+set -eu
+echo "$ACME_PROXY_DNS01_ACTION $ACME_PROXY_DNS01_NAME $ACME_PROXY_DNS01_VALUE" >> /tmp/dns01-calls.log
+case "$ACME_PROXY_DNS01_ACTION" in
+    upsert) change="update add $ACME_PROXY_DNS01_NAME 60 TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+    delete) change="update delete $ACME_PROXY_DNS01_NAME TXT \"$ACME_PROXY_DNS01_VALUE\"" ;;
+esac
+printf 'server %s\n%s\nsend\n' "$1" "$change" | nsupdate -k /data/dns01-tsig.key
+[ "$ACME_PROXY_DNS01_ACTION" = upsert ] && sleep 3
+exit 0
+"#;
+
+/// An attempt cut short by its budget (the relay's `poll_timeout`) is
+/// dropped mid-call, not failed by an error it could clean up after. Startup
+/// keeps every single wait under that budget (a propagation delay, one script
+/// call), so two publishes of three seconds each against five seconds are
+/// what get there: the first record is on the nameserver, the second call is
+/// running when the attempt is aborted. The drop retracts both, rather than
+/// leaving them for a retry that would skip them.
+#[tokio::test]
+#[ignore]
+async fn test_relay_signer_dns_01_attempt_timeout_retracts() {
+    let lab = script_lab(
+        DNS01_SLOW_PUBLISH_SCRIPT,
+        &[
+            ("ACME_PROXY_JOBS__MAX_ATTEMPTS", "1"),
+            ("ACME_PROXY_SIGNER__RELAY__POLL_TIMEOUT", "5s"),
+            ("ACME_PROXY_SIGNER__RELAY__DNS01__SCRIPT__TIMEOUT", "4s"),
+        ],
+    )
+    .await;
+    let (success, _, _) = certbot_order(&lab, &["a-cut-short.lab", "b-cut-short.lab"]).await;
+    assert!(
+        !success,
+        "certbot got a certificate from an attempt that timed out"
+    );
+
+    let logs = lab.get_proxy_logs().await;
+    assert!(logs.contains("the attempt timed out after 5s"), "{logs}");
+
+    // The drop hands the retraction to the runtime: give it a moment.
+    let mut calls = Vec::new();
+    for _ in 0..40 {
+        calls = script_calls(&lab).await;
+        if calls.iter().filter(|call| call[0] == "delete").count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let upserts: Vec<_> = calls.iter().filter(|call| call[0] == "upsert").collect();
+    assert_eq!(upserts.len(), 2, "{calls:?}");
+    assert_every_publish_retracted(&calls);
+    for upsert in upserts {
+        assert_eq!(txt_at(&lab, &upsert[1]).await, "", "{calls:?}");
+    }
+    assert!(
+        !lab.get_proxy_upstream_logs()
+            .await
+            .contains("challenge_dns_01_matched"),
+        "the upstream was asked to validate an attempt that never finished"
     );
 }
