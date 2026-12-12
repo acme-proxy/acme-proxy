@@ -32,6 +32,15 @@ migrated configuration before restarting.
 
 ## [Unreleased]
 
+### Changed
+
+- **ARI's `Retry-After` follows the window it is sent with** (#54): half the
+  suggested window, between one minute and six hours, instead of a fixed six
+  hours. A 90-day certificate still gets six hours; a 24-hour one gets about an
+  hour, so a client polling at that pace lands inside a window that a six-hour
+  pace would have stepped over. Never past the window's end: a client asking
+  late is told to come back by the time the window closes.
+
 ### Fixed
 
 - **A relayed `dns-01` record is removed when its attempt runs out of time.**
