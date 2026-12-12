@@ -64,6 +64,37 @@ pub(super) fn upstream_to_signer_error(error: UpstreamError) -> SignerError {
         SignerError::Internal(error.to_string())
     }
 }
+
+/// Maps the upstream's refusal of a `newOrder`, where a stated reason is a
+/// verdict on the order: the same request is refused the same way every
+/// time, so retrying it until the attempts run out only delays the answer
+/// and buries the upstream's reason under "attempts exhausted".
+///
+/// - `invalidProfile`: the upstream no longer offers the order's profile.
+/// - `rejectedIdentifier`, `unsupportedIdentifier`: a name its policy refuses.
+/// - `malformed`: the request this server built, such as a `notAfter` the
+///   upstream does not support.
+///
+/// Anything else (a rate limit, a `serverInternal`, the network) is
+/// [`upstream_to_signer_error`]'s, and retried.
+pub(super) fn new_order_error(error: UpstreamError, profile: Option<&str>) -> SignerError {
+    let UpstreamError::Problem { typ, .. } = &error else {
+        return upstream_to_signer_error(error);
+    };
+    let kind = typ.rsplit(':').next().unwrap_or_default();
+    match (kind, profile) {
+        ("invalidProfile", Some(profile)) => SignerError::InvalidProfile(profile.to_string()),
+        ("rejectedIdentifier" | "unsupportedIdentifier", _) => SignerError::Refused {
+            identifier: true,
+            detail: format!("the upstream CA refused the order: {error}"),
+        },
+        ("malformed", _) => SignerError::Refused {
+            identifier: false,
+            detail: format!("the upstream CA refused the order: {error}"),
+        },
+        _ => upstream_to_signer_error(error),
+    }
+}
 /// The upstream's authorization object, as much as the relay reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct UpstreamAuthzView {

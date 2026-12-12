@@ -362,19 +362,6 @@ pub(super) async fn resolve_profile(
         );
         Problem::invalid_profile(refusal.to_string())
     })?;
-    // A forced profile replaces the client's choice without refusing it: the
-    // order object says which profile it got, which is all the draft asks.
-    if let (Some(forced), Some(requested)) = (&profiles.forced, requested)
-        && forced != requested
-    {
-        info!(
-            event = "order_profile_forced",
-            outcome = "advisory",
-            endpoint = %endpoint.name,
-            requested = %requested,
-            profile = %forced,
-        );
-    }
     Ok(profile)
 }
 

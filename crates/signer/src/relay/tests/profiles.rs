@@ -43,9 +43,10 @@ async fn a_forced_profile_the_upstream_does_not_advertise_is_a_startup_error() {
 }
 
 /// Issue #54 on a relay: `signer.relay.profile = "shortlived"` is the only
-/// profile listed, whatever the upstream offers, and every order resolves to it.
+/// profile listed, whatever the upstream offers; an order naming none gets it
+/// and one naming another is refused.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forced_profile_is_the_only_one_offered_and_every_order_gets_it() {
+async fn a_forced_profile_is_the_only_one_offered_and_refuses_any_other() {
     let upstream = testsrv::start(advertising(UPSTREAM_PROFILES)).await;
     let dir = TempDir::new("upstream");
     let db = database().await;
@@ -65,12 +66,18 @@ async fn a_forced_profile_is_the_only_one_offered_and_every_order_gets_it() {
             "160-hour certificates".to_string()
         )]))
     );
-    for requested in [None, Some("classic"), Some("shortlived"), Some("nonsense")] {
+    for requested in [None, Some("shortlived")] {
         assert_eq!(
             profiles.resolve(requested).unwrap().as_deref(),
             Some("shortlived"),
             "{requested:?}"
         );
+    }
+    // Another name is refused, even one the upstream offers: the directory
+    // lists only the forced profile, and the refusal says so.
+    for requested in ["classic", "nonsense"] {
+        let refusal = profiles.resolve(Some(requested)).unwrap_err();
+        assert_eq!(refusal.offered, ["shortlived"], "{requested}");
     }
 }
 
@@ -161,5 +168,76 @@ async fn an_unreachable_upstream_leaves_the_offer_unknown() {
     assert_eq!(
         profiles.resolve(Some("shortlived")).unwrap().as_deref(),
         Some("shortlived")
+    );
+}
+
+/// A loopback port that accepts every connection and closes it at once, and
+/// counts them: an upstream that is up at the TCP level and answers nothing.
+async fn counting_dead_upstream() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/directory", listener.local_addr().unwrap());
+    let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = dials.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    (url, dials)
+}
+
+/// A failed discovery is remembered: while the upstream is down, the next
+/// `GET /directory` answers at once rather than dialling it again — until the
+/// retry interval has passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_discovery_is_not_repeated_on_every_request() {
+    use std::sync::atomic::Ordering;
+    let (url, dials) = counting_dead_upstream().await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let cfg = RelayConfig {
+        directory_url: url,
+        account_key_path: key_path(&dir),
+        ..RelayConfig::default()
+    };
+    let info = RelayInfo::from_config(
+        &cfg,
+        &relay_parts(db.clone(), no_notifiers(), test_queue(db)),
+    )
+    .unwrap();
+
+    assert_eq!(info.acme_profiles().await.offered, None);
+    let first = dials.load(Ordering::SeqCst);
+    assert!(first >= 1);
+    assert_eq!(info.acme_profiles().await.offered, None);
+    assert_eq!(dials.load(Ordering::SeqCst), first, "answered from memory");
+
+    info.set_intervals(Duration::from_secs(3600), Duration::ZERO)
+        .await;
+    assert_eq!(info.acme_profiles().await.offered, None);
+    assert!(dials.load(Ordering::SeqCst) > first, "asked again once due");
+}
+
+/// A directory is read again once due; if that read fails, the last one goes
+/// on serving rather than the offer turning unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_directory_serves_while_the_upstream_is_down() {
+    let upstream = testsrv::start(advertising(UPSTREAM_PROFILES)).await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let info = RelayInfo::from_config(
+        &config(&upstream, &dir),
+        &relay_parts(db.clone(), no_notifiers(), test_queue(db)),
+    )
+    .unwrap();
+    assert!(info.acme_profiles().await.offered.is_some());
+
+    drop(upstream);
+    info.set_intervals(Duration::ZERO, Duration::ZERO).await;
+    let profiles = info.acme_profiles().await;
+    assert_eq!(
+        profiles.directory().unwrap().keys().collect::<Vec<_>>(),
+        ["classic", "shortlived"]
     );
 }

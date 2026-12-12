@@ -47,7 +47,15 @@ A client may narrow that window using the order's `notBefore`/`notAfter` (RFC
 *later* than the default start, and a requested end only if it is *earlier* than
 the default end. A request whose clamped window would be empty or inverted is
 discarded whole, the policy default is used, and a
-`local_ca_requested_validity_discarded` warning is logged.
+`local_ca_requested_validity_discarded` warning is logged. So is a requested end
+less than an hour away — the floor `leaf_validity` is held to — which would sign
+a certificate expiring before it could be installed.
+
+**No leaf outlives the CA.** A leaf whose end would fall after the CA
+certificate's own `notAfter` ends with it, and
+`local_ca_leaf_capped_at_ca_expiry` is logged at warn: the CA is near its end,
+and every leaf from now on is shorter than configured. Once the CA certificate
+has expired, issuance fails (`local_ca_expired`) until it is replaced.
 
 ### Short-lived certificates
 

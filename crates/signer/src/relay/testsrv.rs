@@ -128,6 +128,9 @@ pub struct Script {
     /// Refuse a `newOrder` carrying `notBefore` or `notAfter` with
     /// `malformed`, as Let's Encrypt does.
     pub reject_validity_window: bool,
+    /// Refuse every `newOrder` with this ACME error type's last segment
+    /// (`rejectedIdentifier`, `invalidProfile`, `rateLimited`…) and status.
+    pub refuse_new_order: Option<(&'static str, u16)>,
 }
 
 /// A running fake upstream. Dropping it stops the accept loop.
@@ -516,6 +519,14 @@ async fn route(
                 payload.get("notBefore").is_some() || payload.get("notAfter").is_some()
             });
             *counters.last_new_order.lock().unwrap() = payload;
+            if let Some((kind, status)) = script.refuse_new_order {
+                return problem(
+                    status,
+                    &format!("urn:ietf:params:acme:error:{kind}"),
+                    "refused by the script",
+                    counters,
+                );
+            }
             if script.reject_validity_window && windowed {
                 return problem(
                     400,

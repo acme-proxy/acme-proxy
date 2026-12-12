@@ -40,16 +40,22 @@ const MIN_RETRY_AFTER_SECONDS: i64 = 60;
 ///
 /// Half the window, so a client polling at this pace checks at least twice
 /// inside it — what keeps a short-lived certificate renewable at all: a 24-hour
-/// one has a window of an hour and a half, which a fixed six-hour pace would
-/// step over entirely. Clamped to [`MIN_RETRY_AFTER_SECONDS`] and
+/// one has a window of two hours (16 h to 18 h), which a fixed six-hour pace
+/// would step over entirely.
+///
+/// Never past the window's end, either: a client asking late in the window (or
+/// after it) is told to come back by the time it closes, not half a width
+/// later. Clamped to [`MIN_RETRY_AFTER_SECONDS`] and
 /// [`MAX_RETRY_AFTER_SECONDS`]. A revoked certificate's window is a day wide but
 /// already past, so it gets the floor: there is nothing to wait for.
 #[must_use]
-pub fn retry_after_seconds(window: &RenewalWindow, is_revoked: bool) -> i64 {
+pub fn retry_after_seconds(window: &RenewalWindow, is_revoked: bool, now: i64) -> i64 {
     if is_revoked {
         return MIN_RETRY_AFTER_SECONDS;
     }
-    ((window.end - window.start) / 2).clamp(MIN_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS)
+    ((window.end - window.start) / 2)
+        .min(window.end - now)
+        .clamp(MIN_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS)
 }
 
 /// The suggested renewal window for a certificate, in epoch seconds (RFC 9773 §4.2).
@@ -198,7 +204,7 @@ pub async fn get_renewal_info(
     }
 
     // Before the body takes the explanation URL out of the window.
-    let retry_after = retry_after_seconds(&window, revoked);
+    let retry_after = retry_after_seconds(&window, revoked, now);
 
     let mut suggested = serde_json::Map::new();
     suggested.insert(
@@ -252,7 +258,7 @@ mod tests {
     fn retry_after_follows_the_window_between_a_minute_and_six_hours() {
         let day = 24 * 60 * 60;
         let paced = |lifetime: i64| {
-            retry_after_seconds(&calculate_suggested_window(0, lifetime, false, 0), false)
+            retry_after_seconds(&calculate_suggested_window(0, lifetime, false, 0), false, 0)
         };
         assert_eq!(paced(90 * day), MAX_RETRY_AFTER_SECONDS, "90 days");
         // 160 h: a window of 13 h 20 min, so 6 h 40 min, capped.
@@ -267,7 +273,32 @@ mod tests {
     #[test]
     fn a_revoked_certificate_is_asked_back_within_a_minute() {
         let window = calculate_suggested_window(0, 90 * 24 * 60 * 60, true, 1000);
-        assert_eq!(retry_after_seconds(&window, true), MIN_RETRY_AFTER_SECONDS);
+        assert_eq!(
+            retry_after_seconds(&window, true, 1000),
+            MIN_RETRY_AFTER_SECONDS
+        );
+    }
+
+    /// Late in the window, a client is told to come back by its end, not half
+    /// a width past it; after the end, within a minute.
+    #[test]
+    fn retry_after_never_reaches_past_the_window() {
+        let day = 24 * 60 * 60;
+        // A 90-day certificate's window: 60 to 67.5 days in.
+        let window = calculate_suggested_window(0, 90 * day, false, 0);
+        assert_eq!(
+            retry_after_seconds(&window, false, window.start),
+            MAX_RETRY_AFTER_SECONDS
+        );
+        assert_eq!(retry_after_seconds(&window, false, window.end - 600), 600);
+        assert_eq!(
+            retry_after_seconds(&window, false, window.end - 10),
+            MIN_RETRY_AFTER_SECONDS
+        );
+        assert_eq!(
+            retry_after_seconds(&window, false, window.end + day),
+            MIN_RETRY_AFTER_SECONDS
+        );
     }
 
     #[test]

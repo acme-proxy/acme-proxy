@@ -31,11 +31,14 @@ The member is absent, not empty, when nothing is offered.
 
 **`newOrder`** takes an optional `profile`, resolved in this order:
 
-1. A profile the endpoint **forces** (a relay's `signer.relay.profile`) is used,
-   whatever the client named. The order object shows the profile actually used,
-   and the override is logged as `order_profile_forced`.
+1. A profile the endpoint **forces** (a relay's `signer.relay.profile`) is the
+   only one the directory lists. A client naming none gets it; a client naming
+   another is refused, as in the next rule.
 2. A profile the client **names** must be one the directory lists, or the order
-   is refused with `400` and `urn:ietf:params:acme:error:invalidProfile`.
+   is refused with `400` and `urn:ietf:params:acme:error:invalidProfile`. While
+   a relay has not yet read its upstream's directory, a named profile is passed
+   to the upstream to judge — if it is 1 to 64 letters, digits, `-`, `_` or
+   `.`; anything else is refused here.
 3. A client naming **none** gets the default profile, if the backend has one
    (`signer.local_ca.default_profile`); a relay leaves the choice to the
    upstream.
@@ -85,7 +88,8 @@ asked for one with `leaf_validity`. It puts a `notAfter` on every upstream
 order instead; see [Short-lived
 certificates](../signers/relay.md#short-lived-certificates).
 
-Either way a client's `notAfter` can only shorten a certificate, and
+Either way a client's `notAfter` can only shorten a certificate (and one less
+than an hour away is set aside), and
 [renewal information](renewal_info.md) follows each certificate's own lifetime,
 `Retry-After` included, so ARI-aware clients renew in time without a setting of
 their own.

@@ -97,3 +97,10 @@ each host must hold and what the load balancer checks.
 
 Each process reloads independently on `SIGHUP`, so a configuration change means
 reloading all three.
+
+**Reload the worker first** when the change touches an endpoint's ACME
+profiles (a local CA's `profiles`, a relay's `profile`). The `acme` process
+accepts an order against the profiles it offers; the worker issues it against
+the ones it offers. An order accepted under a profile the worker does not offer
+yet is asked again for its first three attempts, which covers a worker reloaded
+a moment later, then refused with `invalidProfile`.

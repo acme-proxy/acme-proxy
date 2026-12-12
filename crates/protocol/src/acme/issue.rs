@@ -65,6 +65,12 @@ use acme_proxy_store::order::Order;
 use acme_proxy_store::status::AuthzStatus;
 use acme_proxy_store::status::OrderStatus;
 
+/// Attempts at which a profile the worker's backend does not offer is asked
+/// again rather than refused: enough for the worker to be reloaded after the
+/// process that accepted the order (`operations/reload.md` says to reload the
+/// worker first), few enough that a profile really withdrawn is answered.
+const PROFILE_DRIFT_ATTEMPTS: i64 = 3;
+
 /// The `jobs.kind` one issuance is queued under.
 pub const SIGNER_ISSUE_KIND: &str = "signer_issue";
 
@@ -350,9 +356,20 @@ impl JobHandler for SignerIssueJob {
                 )
                 .await
             }
-            // A profile the backend stopped offering between `newOrder` and
-            // now (a reload): a verdict on the order, like a bad CSR, rather
-            // than a certificate issued under some other policy.
+            // A profile the backend does not offer, though `newOrder` accepted
+            // it. Asked again a few times first: the process that accepted the
+            // order may have been reloaded before this worker was, and will
+            // agree once it is (`PROFILE_DRIFT_ATTEMPTS`).
+            Err(SignerError::InvalidProfile(profile))
+                if job.attempts < PROFILE_DRIFT_ATTEMPTS.min(job.max_attempts) =>
+            {
+                warn!(event = "order_finalize_profile_retried", outcome = "progress", order_id = %order_id, profile = %profile, attempts = job.attempts);
+                JobOutcome::Retry(format!(
+                    "the signer backend does not offer the ACME profile `{profile}` (yet?)"
+                ))
+            }
+            // Still not offered: a verdict on the order, like a bad CSR,
+            // rather than a certificate issued under some other policy.
             Err(SignerError::InvalidProfile(profile)) => {
                 warn!(event = "order_finalize_invalid_profile", outcome = "failure", order_id = %order_id, profile = %profile);
                 self.refuse(
@@ -365,6 +382,21 @@ impl JobHandler for SignerIssueJob {
                     client,
                 )
                 .await
+            }
+            // The backend refused the order with a stated reason (an upstream
+            // CA's `rejectedIdentifier`, say): asking again says the same.
+            Err(SignerError::Refused { identifier, detail }) => {
+                warn!(event = "order_finalize_refused", outcome = "failure", order_id = %order_id, detail = %detail);
+                let (problem, reason) = if identifier {
+                    (
+                        Problem::rejected_identifier(detail.clone()),
+                        "rejectedIdentifier",
+                    )
+                } else {
+                    (Problem::server_internal(detail.clone()), "serverInternal")
+                };
+                self.refuse(&mut order, &problem, reason, &detail, client)
+                    .await
             }
             // Nothing decided anything about this CSR — a token, a script or
             // an upstream that did not answer — so ask again, and let `abandon`
@@ -431,6 +463,7 @@ mod tests {
     enum Answer {
         BadCsr,
         InvalidProfile,
+        Refused(bool),
         Internal,
         Chain(&'static str),
         Deferred,
@@ -450,6 +483,10 @@ mod tests {
             match &self.0 {
                 Answer::BadCsr => Err(SignerError::BadCsr),
                 Answer::InvalidProfile => Err(SignerError::InvalidProfile("shortlived".into())),
+                Answer::Refused(identifier) => Err(SignerError::Refused {
+                    identifier: *identifier,
+                    detail: "the upstream CA refused the order".into(),
+                }),
                 Answer::Internal => Err(SignerError::Internal("the token is gone".into())),
                 Answer::Chain(chain) => Ok(IssueOutcome::Issued((*chain).to_string())),
                 Answer::Deferred => Ok(IssueOutcome::Processing),
@@ -603,6 +640,72 @@ mod tests {
         let rows = audit_rows(&database).await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].reason.as_deref(), Some("invalidProfile"));
+    }
+
+    /// Early on, a profile the worker does not offer is asked again: the
+    /// process that accepted the order may have been reloaded first, and the
+    /// order stays `processing` with nothing recorded. From
+    /// `PROFILE_DRIFT_ATTEMPTS` on it is the verdict above.
+    #[tokio::test]
+    async fn a_profile_not_yet_offered_is_asked_again_first() {
+        let database = Arc::new(Database::connect_in_memory().await.unwrap());
+        let (order, mut job) = claimed(&database).await;
+        job.attempts = 1;
+        let JobOutcome::Retry(reason) =
+            handler(&database, Arc::new(Scripted(Answer::InvalidProfile)))
+                .run(&job)
+                .await
+        else {
+            panic!("asked again")
+        };
+        assert!(reason.contains("shortlived"), "{reason}");
+        assert_eq!(
+            reload(&database, &order).await.status,
+            OrderStatus::Processing
+        );
+        assert!(audit_rows(&database).await.is_empty());
+
+        // A budget shorter than the drift allowance still ends in the verdict.
+        job.max_attempts = 1;
+        assert!(matches!(
+            handler(&database, Arc::new(Scripted(Answer::InvalidProfile)))
+                .run(&job)
+                .await,
+            JobOutcome::Done
+        ));
+        assert_eq!(reload(&database, &order).await.status, OrderStatus::Invalid);
+    }
+
+    /// A backend's stated refusal is a verdict, recorded once with the
+    /// problem its kind calls for.
+    #[tokio::test]
+    async fn a_backends_refusal_invalidates_the_order_once() {
+        for (identifier, problem, status) in [
+            (true, "urn:ietf:params:acme:error:rejectedIdentifier", 403),
+            (false, "urn:ietf:params:acme:error:serverInternal", 500),
+        ] {
+            let database = Arc::new(Database::connect_in_memory().await.unwrap());
+            let (order, job) = claimed(&database).await;
+            assert!(matches!(
+                handler(&database, Arc::new(Scripted(Answer::Refused(identifier))))
+                    .run(&job)
+                    .await,
+                JobOutcome::Done
+            ));
+            let stored = reload(&database, &order).await;
+            assert_eq!(stored.status, OrderStatus::Invalid);
+            let error = stored.error.unwrap();
+            assert_eq!(error["type"], problem);
+            assert_eq!(error["status"], status);
+            assert!(
+                error["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("refused the order"),
+                "{error}"
+            );
+            assert_eq!(audit_rows(&database).await.len(), 1);
+        }
     }
 
     /// A backend that did not answer decided nothing: the job retries and the

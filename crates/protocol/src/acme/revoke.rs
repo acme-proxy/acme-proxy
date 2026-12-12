@@ -151,7 +151,7 @@ pub enum RevokeError {
 /// something here.
 pub fn signer_detail(error: &SignerError) -> String {
     match error {
-        SignerError::Internal(detail) => detail.clone(),
+        SignerError::Internal(detail) | SignerError::Refused { detail, .. } => detail.clone(),
         SignerError::BadCsr => "unexpected badCsr from revoke".to_string(),
         SignerError::InvalidProfile(_) => "unexpected invalidProfile from revoke".to_string(),
     }
