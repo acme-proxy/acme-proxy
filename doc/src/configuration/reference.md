@@ -305,7 +305,7 @@ signs in again.
 Idle lifetime, advanced on use — at most once a minute, so a polling page is not
 a stream of database writes. Whichever deadline comes first wins.
 
-**`login_max_attempts`** (`Integer`) / **`login_window`** (`Integer`) — *Defaults: `5` / `300` | Env: `ACME_PROXY_ADMIN__LOGIN_MAX_ATTEMPTS`, `ACME_PROXY_ADMIN__LOGIN_WINDOW`*
+**`login_max_attempts`** (`Integer`) / **`login_window`** (`Duration`) — *Defaults: `5` / `"5m"` | Env: `ACME_PROXY_ADMIN__LOGIN_MAX_ATTEMPTS`, `ACME_PROXY_ADMIN__LOGIN_WINDOW`*
 
 Failed sign-ins allowed from one address per window, then `429` with a
 `Retry-After`. The password hash is deliberately expensive (PBKDF2-HMAC-SHA256
@@ -730,7 +730,7 @@ The two keys are independent on purpose. An estate that proxies only its TLS
 egress is ordinary, and "it worked for http and silently did nothing for https"
 is the failure a single key would produce.
 
-**`no_proxy`** (`Array<String>`) — *Default: `[]` | Env: `ACME_PROXY_PROXY__NO_PROXY`*
+**`no_proxy`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_PROXY__NO_PROXY`*
 
 Targets that bypass the proxy. An entry is `*` (everything), a domain — which
 also matches everything under it — a `.domain` (the same thing), an address, or

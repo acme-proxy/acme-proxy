@@ -155,7 +155,7 @@ which stays empty. The path also locates the JSON ledger a CA kept before the
 database did (`ca.crl` → `ca.json`), imported once; see
 [Revocation](../operations/revocation.md).
 
-**`crl_distribution_points`** (`Array<String>`) — *Default: `[]` | Env: `ACME_PROXY_SIGNER__LOCAL_CA__CRL_DISTRIBUTION_POINTS`*
+**`crl_distribution_points`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_SIGNER__LOCAL_CA__CRL_DISTRIBUTION_POINTS`*
 
 Where a relying party can **fetch** that CRL. Each URL is written into every
 issued leaf as `cRLDistributionPoints` (RFC 5280 §4.2.1.13); empty — the default
@@ -184,7 +184,7 @@ Note that two endpoints sharing one CA share this list too: they share one
 that CRL is published. Giving them different URLs while they share `ca.key` is
 refused at startup — see [Endpoints & Routing](../core/endpoints.md).
 
-**`ca_issuer_urls`** (`Array<String>`) — *Default: `[]` | Env: `ACME_PROXY_SIGNER__LOCAL_CA__CA_ISSUER_URLS`*
+**`ca_issuer_urls`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_SIGNER__LOCAL_CA__CA_ISSUER_URLS`*
 
 Where a relying party can fetch **this CA's own certificate**, written into
 every issued leaf as `authorityInfoAccess` with the `caIssuers` access method

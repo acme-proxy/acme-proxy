@@ -40,7 +40,7 @@ produced.
 | Backend | What it does |
 | --- | --- |
 | `local_ca` | Signs directly with an embedded CA (self-generated, or your own intermediate). Publishes a CRL. The issuing key can live in a **PKCS#11 token** (YubiKey, HSM) instead of a file — `--features hsm`. |
-| `relay` | Relays to a real upstream ACME CA, solving the upstream's DNS-01 challenges itself with a single centrally held RFC 2136 TSIG key. One upstream account multiplexed across all your clients. |
+| `relay` | Relays to a real upstream ACME CA, solving the upstream's challenges itself: `dns-01` through RFC 2136, Cloudflare, Route 53, Cloud DNS, DigitalOcean, Linode, DNSimple, OVHcloud or your own script, or `http-01` on its own listener. One upstream account multiplexed across all your clients, the credentials held in one place. |
 | `custom` | Shells out to a script — for a legacy PKI, an HSM, or an internal API that does not speak ACME. |
 
 ## Features
@@ -59,7 +59,12 @@ produced.
   script hooks. Checks answer pass/fail/*undecided*, so an inventory outage
   degrades to a retryable 500 rather than failing open.
 - **Extensions** — External Account Binding (§7.3.4), key rollover (§7.3.5),
-  Renewal Information / ARI (RFC 9773).
+  Renewal Information / ARI (RFC 9773), and ACME profiles
+  (draft-ietf-acme-profiles): a local CA offers the certificate lifetimes you
+  name, and a relay passes on, or forces, the upstream's.
+- **Its own certificate** — a listener can obtain and renew its TLS certificate
+  from one of the server's own endpoints, a public CA included through a
+  relay, without a restart.
 - **Notifications** — email, an HTTP webhook (Slack, Mattermost, Teams,
   Telegram and Matrix are configuration, not four backends), or a custom
   script, on issuance, revocation, account and challenge events.
@@ -75,6 +80,10 @@ produced.
   a TOTP second factor with recovery codes, and a session cookie. Loopback by
   default; refuses to bind elsewhere without TLS.
 - **Optional TLS termination**, or run it behind a reverse proxy.
+- **SQLite or PostgreSQL**, and up to three role processes (`acme`, `admin`,
+  `worker`), several instances each, so only the worker holds a signing key.
+- **Web admin single sign-on** through OpenID Connect or LDAP, beside local
+  accounts.
 - **Prometheus metrics** (optional) on a third listener of their own — request,
   issuance, failure and pool-connection series, plus a
   [shipped Grafana dashboard](https://github.com/acme-proxy/acme-proxy/blob/main/dashboards/acme-proxy.json).

@@ -104,16 +104,25 @@ migrated configuration before restarting.
     client's directory URL must be updated**. The account a client saved holds
     a `kid` under the old URL, which no longer answers; a `newAccount` with the
     same key returns the existing account at its new URL (RFC 8555 §7.3.1).
+    [Upgrading](doc/src/getting_started/upgrading.md#from-07-to-08) walks
+    through the clients, certificates already issued with a `/profile/` CRL or
+    issuer URL, a relay chained to another acme-proxy, and dashboards.
   - CLI: `acme-proxy profile list|issuer|accept` → `acme-proxy endpoint …`,
     and every `--profile` flag → `--endpoint`.
   - Admin API and web admin: `/api/profiles` and `/api/profiles/{name}/filter`
     → `/api/endpoints…`, `/ui/profiles…` → `/ui/endpoints…`, the `profile`
     member of every JSON object and the `?profile=` filter → `endpoint`.
+    **An order's `profile` member now exists again with another meaning**: the
+    ACME profile it was issued under (draft-ietf-acme-profiles), absent when
+    none applies. A script that read `profile` to learn the endpoint must read
+    `endpoint`; one that kept reading `profile` gets no error, only the wrong
+    answer.
   - Notifications: the `profile_mounted` hook → `endpoint_mounted` (rename it
     in `events` lists and override templates, e.g.
     `email/endpoint_mounted.subject.j2`), and the `profile` member and template
     variable → `endpoint` in every event body, webhook template and `custom`
-    notifier input. A `notify.template_dir` still holding a `profile_mounted`
+    notifier input, whose environment variable `ACME_NOTIFY_PROFILE` is now
+    `ACME_NOTIFY_ENDPOINT`. A `notify.template_dir` still holding a `profile_mounted`
     file, or a template using `{{ profile }}` (which would render empty), is
     refused at startup, naming the file.
   - Web admin overrides: `admin.template_dir`'s `profiles/` → `endpoints/`; a
@@ -176,9 +185,6 @@ migrated configuration before restarting.
   refuses a `check_interval` under `"1m"` and both listeners renewing the same
   `cert_path` or `key_path`.
   See [TLS Termination](doc/src/features/tls_termination.md#certificates-from-an-endpoint).
-- A `worker`-only process no longer reads or generates the ACME listener's
-  certificate, since it serves no ACME listener.
-
 - **The configuration may be split across a drop-in directory.** Every `*.toml`
   file directly inside `config.d/` in the working directory, or in the
   directory `ACME_PROXY_CONFIG_DIR` names, is read after `config.toml` and
@@ -221,6 +227,8 @@ migrated configuration before restarting.
 
 ### Changed
 
+- A `worker`-only process no longer reads or generates the ACME listener's
+  certificate, since it serves no ACME listener.
 - **A secret file readable beyond its owner is warned about**
   (`server_secret_file_permissive`), as a private key already was: every
   `*_file` secret key, read anyway.

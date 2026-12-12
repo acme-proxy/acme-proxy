@@ -81,6 +81,74 @@ acme-proxy jobs show <job-id>
   `job_run_abandoned` in [Monitoring](monitoring.md#structured-events) for the
   log line that says it happened.
 
+## A relayed `dns-01` order fails
+
+- **Symptoms** — Orders at a `relay` endpoint with `challenge_strategy =
+  "dns01"` end `invalid`, or stay `processing` while the relay job retries.
+  `upstream_relay_failed` carries the upstream's or the provider's error.
+- **Cause** — One of three places, each with its own wording in that error:
+  - **The provider refused the write.** The provider's own message, a `401` or
+    `403` for a credential it does not accept, or a name "outside the zone"
+    refused before anything was sent: `zone` does not hold the challenge name,
+    or `challenge_alias` is outside `zone`.
+  - **The upstream looked before the record was served.** The upstream's
+    `unauthorized` or "incorrect TXT record" for a record the provider did
+    write: the propagation delay is too short for the provider's nameservers,
+    Linode above all.
+  - **The upstream looked at another name.** In alias mode, the CNAME from
+    `_acme-challenge.<domain>` to the alias name is missing or points elsewhere,
+    so the CA finds nothing at the name it follows.
+- **Fix** — Read the failure first:
+
+```bash
+acme-proxy jobs list --kind signer_relay_issue --limit 20
+acme-proxy jobs show <job-id>
+RUST_LOG=acme_proxy=debug acme-proxy serve   # signer_relay_dns_01_* lines
+```
+
+  Check the record from outside while an attempt runs (`dig TXT
+  _acme-challenge.www.example.com @1.1.1.1`): absent means the provider side,
+  present means the timing or the CNAME. Raise
+  `signer.relay.dns01.propagation.delay`, and `signer.relay.poll_timeout` above
+  it, for a slow provider. A `signer_relay_dns_01_cleanup_failed` warning
+  means a value was left at the name; it is harmless to the next order and can
+  be removed by hand. Each provider's credentials and quirks are on
+  [DNS Providers](../signers/dns_providers.md).
+
+## A listener keeps serving its self-signed certificate
+
+- **Symptoms** — `[server.tls.acme]` or `[admin.tls.acme]` is set, yet the
+  listener goes on presenting the self-signed certificate it started with.
+- **Cause** — The listener has placed its order (`tls_cert_order_submitted`)
+  but nothing has signed it, or the endpoint refused it:
+  - **No process runs the `worker` role.** The listener's order is signed by
+    the worker like any client's; an `acme`-only deployment queues it for ever.
+  - **The endpoint refused the order** (`tls_cert_renewal_failed`, retried one
+    `check_interval` later): a name that is not a DNS name, more names than
+    `order.max_identifiers`, or a `profile` the endpoint's signer does not
+    offer.
+  - **The signer failed it.** For a `relay`, everything under [A relayed
+    `dns-01` order fails](#a-relayed-dns-01-order-fails) applies: the order is
+    an ordinary relayed order.
+- **Fix** — `acme-proxy order list --endpoint <name>` shows the listener's
+  order and its status, and `acme-proxy jobs list --kind signer_issue` the job
+  signing it. Once the worker signs, `tls_cert_renewed` is logged and the next
+  connection gets the new certificate, without a restart. See
+  [TLS Termination](../features/tls_termination.md#certificates-from-an-endpoint).
+
+## `404` on a `/profile/…` URL after upgrading to 0.8
+
+- **Symptoms** — After the upgrade, a client's renewal fails with `404` on its
+  directory URL, or relying parties cannot fetch a CRL or a CA certificate.
+- **Cause** — 0.8 renamed endpoints' URLs from `/profile/<name>/…` to
+  `/endpoint/<name>/…`, with no alias. A client still configured with the old
+  directory URL, and a certificate whose CRL or issuer URL was written under
+  the old path, both ask for a URL that no longer exists.
+- **Fix** — Point each client at `/endpoint/<name>/directory`, and keep the old
+  CRL and CA paths answering through a rewrite in the reverse proxy until the
+  certificates naming them have expired. Both are walked through in
+  [Upgrading from 0.7 to 0.8](../getting_started/upgrading.md#from-07-to-08).
+
 ## SQLite database locks
 
 - **Symptoms** — The server logs show `database is locked` errors during high

@@ -283,6 +283,8 @@ their own, and exist on crates.io only so `cargo install acme-proxy` can build.
    `[workspace.dependencies]`, together. The exact pins are what keep the
    crates in step.
 2. Regenerate `sbom.cdx.json` (above); it records the version.
+   Bump the image tag pinned in the book's examples
+   (`grep -rn 'acme-proxy:[0-9]' doc/src`) to the new version.
 3. Check the whole set packages and builds from its own archives, then publish
    it, in dependency order:
 

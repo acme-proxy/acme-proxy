@@ -195,7 +195,7 @@ pub struct CheckConfig {
     /// `reverse_dns`: re-resolve the PTR name and require the client's own
     /// address back. Defaults to `true`.
     pub require_forward_confirm: Option<bool>,
-    /// `reverse_dns` (2000) and `custom` (5000): the budget for one attempt.
+    /// `reverse_dns` (`"2s"`) and `custom` (`"5s"`): the budget for one attempt.
     pub timeout: Option<ConfigDuration>,
     /// `custom`: path to the executable.
     pub script_path: String,
