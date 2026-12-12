@@ -2477,6 +2477,37 @@ async fn the_endpoints_page_warns_when_an_endpoint_bypasses_validation() {
     assert!(body.contains(&format!(r#"href="/ui/endpoints/{ENDPOINT}/filter""#)));
 }
 
+/// What signs for each endpoint, its ACME profiles with the default marked,
+/// and the listener whose certificate it issues.
+#[tokio::test]
+async fn the_endpoints_page_shows_the_signer_and_its_profiles() {
+    let mut config = admin_config();
+    config.signer.local_ca.leaf_validity =
+        acme_proxy_core::config::ConfigDuration::parse("30d").unwrap();
+    config.signer.local_ca.profiles.insert(
+        "shortlived".to_string(),
+        acme_proxy_core::config::LocalCaProfileConfig {
+            description: "six hours".to_string(),
+            leaf_validity: acme_proxy_core::config::ConfigDuration::parse("6h").unwrap(),
+        },
+    );
+    config.signer.local_ca.default_profile = "shortlived".to_string();
+    config.server.tls.acme.endpoint = ENDPOINT.to_string();
+    let (app, _database, session) = test_admin_app_logged_in(config).await;
+
+    let body = html_body(admin_page(&app, "/ui/endpoints", Some(&session), false).await).await;
+    assert!(body.contains("<th>Signer</th>"), "{body}");
+    assert!(
+        body.contains("<code>local_ca</code> · leaves 30d"),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<code>shortlived</code> 6h <span class="muted">(default)</span>"#),
+        "{body}"
+    );
+    assert!(body.contains("issues the server listener"), "{body}");
+}
+
 /// The answer to "and what does that policy say?", which `/ui/endpoints` warns
 /// about and used to leave to an SSH session.
 #[tokio::test]

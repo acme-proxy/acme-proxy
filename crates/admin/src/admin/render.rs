@@ -522,17 +522,153 @@ pub struct EndpointSummary {
     pub base_url: String,
     pub challenge_bypass: bool,
     pub eab_enabled: bool,
+    /// What signs for it, from its configuration.
+    pub signer: SignerSummary,
+    /// The listeners whose own certificate this endpoint issues
+    /// (`[server.tls.acme]`, `[admin.tls.acme]`): `"server"`, `"admin"`.
+    pub listeners: Vec<&'static str>,
+}
+
+/// What an endpoint's signer is, as an operator reads it off a listing.
+///
+/// **From the configuration, for both front ends.** A mounted endpoint carries
+/// only its signer's read side, and a relay's offered profiles come from its
+/// upstream's directory: a listing that asked would contact the upstream (and
+/// wait on it when it is down) to draw a table. So this is what is
+/// *configured* -- a relay's profiles are "relayed" unless one is forced.
+///
+/// **Never a credential.** No key path, no token, no TSIG secret, no EAB
+/// key: a provider and a zone say where records go, and an upstream's URL is
+/// shown without any `user:password@` it was written with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignerSummary {
+    /// `local_ca`, `relay` or `custom`.
+    pub backend: String,
+    /// The leaf lifetime set on the backend, as written (`"30d"`). For a
+    /// relay, only when it asks the upstream for one.
+    pub leaf_validity: Option<String>,
+    /// A local CA's profiles: `(name, description, leaf_validity)`.
+    pub profiles: Vec<(String, String, String)>,
+    /// A local CA's default profile.
+    pub default_profile: Option<String>,
+    /// The one profile a relay forces.
+    pub forced_profile: Option<String>,
+    /// A relay's upstream directory.
+    pub upstream: Option<String>,
+    /// A relay's challenge strategy: `bypass`, `http01` or `dns01`.
+    pub challenge_strategy: Option<String>,
+    /// A relay `dns01` strategy's provider.
+    pub dns_provider: Option<String>,
+    /// The zone a relay `dns01` strategy writes: the alias zone when one is
+    /// set, else `rfc2136.zone`.
+    pub dns_zone: Option<String>,
+}
+
+impl SignerSummary {
+    /// The summary of `signer`.
+    #[must_use]
+    pub fn from_config(signer: &acme_proxy_core::config::SignerConfig) -> Self {
+        let set = |value: &str| (!value.trim().is_empty()).then(|| value.trim().to_string());
+        let mut summary = Self {
+            backend: signer.backend.clone(),
+            ..Self::default()
+        };
+        match signer.backend.as_str() {
+            "local_ca" => {
+                let ca = &signer.local_ca;
+                summary.leaf_validity = Some(ca.leaf_validity.to_string());
+                summary.profiles = ca
+                    .profiles
+                    .iter()
+                    .map(|(name, profile)| {
+                        (
+                            name.clone(),
+                            profile.description.clone(),
+                            profile.leaf_validity.to_string(),
+                        )
+                    })
+                    .collect();
+                summary.default_profile = set(&ca.default_profile);
+            }
+            "relay" => {
+                let relay = &signer.relay;
+                summary.leaf_validity =
+                    (!relay.leaf_validity.is_zero()).then(|| relay.leaf_validity.to_string());
+                summary.forced_profile = set(&relay.profile);
+                summary.upstream = set(&without_userinfo(&relay.directory_url));
+                summary.challenge_strategy = set(&relay.challenge_strategy);
+                if relay.challenge_strategy == "dns01" {
+                    let dns01 = &relay.dns01;
+                    summary.dns_provider = set(&dns01.provider);
+                    summary.dns_zone = set(&dns01.challenge_alias).or_else(|| {
+                        (dns01.provider == "rfc2136")
+                            .then(|| set(&dns01.rfc2136.zone))
+                            .flatten()
+                    });
+                }
+            }
+            _ => {}
+        }
+        summary
+    }
+}
+
+/// `url` without a `user:password@` in its authority.
+fn without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..authority_end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_string(),
+    }
+}
+
+/// The listeners of `config` whose certificate `endpoint` issues.
+fn listeners_of(config: &acme_proxy_core::config::Config, endpoint: &str) -> Vec<&'static str> {
+    [
+        ("server", &config.server.tls.acme.endpoint),
+        ("admin", &config.admin.tls.acme.endpoint),
+    ]
+    .into_iter()
+    .filter(|(_, issuer)| issuer.as_str() == endpoint)
+    .map(|(listener, _)| listener)
+    .collect()
 }
 
 impl EndpointSummary {
-    /// An endpoint this process is serving.
+    /// An endpoint this process is serving. The signer half comes from
+    /// `config`, the generation it was built from; see [`SignerSummary`].
+    /// Resolving it runs `Config::resolve_endpoints`, which is pure and
+    /// in-memory.
     #[must_use]
-    pub fn mounted(endpoint: &acme_proxy_protocol::endpoint::Endpoint) -> Self {
+    pub fn mounted(
+        endpoint: &acme_proxy_protocol::endpoint::Endpoint,
+        config: &acme_proxy_core::config::Config,
+    ) -> Self {
+        let signer = config
+            .resolve_endpoints()
+            .ok()
+            .and_then(|resolved| {
+                resolved
+                    .into_iter()
+                    .find(|configured| configured.name == endpoint.name)
+            })
+            .map_or_else(
+                // Not in the resolved set: an endpoint mounted by hand (a
+                // test harness). The global `[signer]` is what every endpoint
+                // overlays, so it is the nearest true answer.
+                || SignerSummary::from_config(&config.signer),
+                |configured| SignerSummary::from_config(&configured.sections.signer),
+            );
         Self {
             name: endpoint.name.clone(),
             base_url: endpoint.base_url.clone(),
             challenge_bypass: endpoint.challenges.is_bypassed(),
             eab_enabled: endpoint.eab.enabled,
+            signer,
+            listeners: listeners_of(config, &endpoint.name),
         }
     }
 
@@ -543,12 +679,17 @@ impl EndpointSummary {
     /// is mapped over is already the mounted set, minus the fact of being
     /// mounted.
     #[must_use]
-    pub fn configured(base_url: &str, endpoint: &acme_proxy_core::config::EndpointConfig) -> Self {
+    pub fn configured(
+        config: &acme_proxy_core::config::Config,
+        endpoint: &acme_proxy_core::config::EndpointConfig,
+    ) -> Self {
         Self {
             name: endpoint.name.clone(),
-            base_url: endpoint_base_url(base_url, &endpoint.name),
+            base_url: endpoint_base_url(&config.server.base_url, &endpoint.name),
             challenge_bypass: endpoint.sections.challenge.bypass,
             eab_enabled: endpoint.sections.eab.enabled,
+            signer: SignerSummary::from_config(&endpoint.sections.signer),
+            listeners: listeners_of(config, &endpoint.name),
         }
     }
 
@@ -560,14 +701,51 @@ impl EndpointSummary {
 }
 
 /// `endpoint list --json`, `GET /api/endpoints` and `/ui/endpoints`.
+///
+/// `signer` carries only the members its backend has: absent, not `null`, as
+/// everywhere in this API.
 #[must_use]
 pub fn render_endpoint_json(endpoint: &EndpointSummary) -> Value {
+    let summary = &endpoint.signer;
+    let mut signer = serde_json::Map::new();
+    signer.insert(
+        "backend".to_string(),
+        Value::String(summary.backend.clone()),
+    );
+    let mut optional = |key: &str, value: &Option<String>| {
+        if let Some(value) = value {
+            signer.insert(key.to_string(), Value::String(value.clone()));
+        }
+    };
+    optional("leafValidity", &summary.leaf_validity);
+    optional("defaultProfile", &summary.default_profile);
+    optional("forcedProfile", &summary.forced_profile);
+    optional("upstream", &summary.upstream);
+    optional("challengeStrategy", &summary.challenge_strategy);
+    optional("dnsProvider", &summary.dns_provider);
+    optional("dnsZone", &summary.dns_zone);
+    if !summary.profiles.is_empty() {
+        let profiles = summary
+            .profiles
+            .iter()
+            .map(|(name, description, validity)| {
+                serde_json::json!({
+                    "name": name,
+                    "description": description,
+                    "leafValidity": validity,
+                })
+            })
+            .collect();
+        signer.insert("profiles".to_string(), Value::Array(profiles));
+    }
     serde_json::json!({
         "name": endpoint.name,
         "baseUrl": endpoint.base_url,
         "directory": endpoint.directory_url(),
         "challengeBypass": endpoint.challenge_bypass,
         "eabEnabled": endpoint.eab_enabled,
+        "signer": Value::Object(signer),
+        "listeners": endpoint.listeners,
     })
 }
 
@@ -591,6 +769,161 @@ mod tests {
     use acme_proxy_store::testutil::job_fixture;
     use acme_proxy_store::testutil::order_fixture;
     use acme_proxy_store::testutil::upstream_order_row_fixture;
+
+    use acme_proxy_core::config::{Config, ConfigDuration, LocalCaProfileConfig, SignerConfig};
+
+    /// A local CA: its lifetime, its profiles in name order, its default.
+    #[test]
+    fn a_local_ca_summary_lists_its_profiles() {
+        let mut signer = SignerConfig::default();
+        signer.local_ca.leaf_validity = ConfigDuration::parse("30d").unwrap();
+        for (name, validity) in [("shortlived", "6h"), ("classic", "30d")] {
+            signer.local_ca.profiles.insert(
+                name.to_string(),
+                LocalCaProfileConfig {
+                    description: format!("{name} certificates"),
+                    leaf_validity: ConfigDuration::parse(validity).unwrap(),
+                },
+            );
+        }
+        signer.local_ca.default_profile = "classic".to_string();
+
+        let json = render_endpoint_json(&EndpointSummary {
+            name: "le".to_string(),
+            base_url: "https://ca.example/endpoint/le".to_string(),
+            challenge_bypass: false,
+            eab_enabled: false,
+            signer: SignerSummary::from_config(&signer),
+            listeners: vec!["server"],
+        });
+        let signer = &json["signer"];
+        assert_eq!(signer["backend"], "local_ca");
+        assert_eq!(signer["leafValidity"], "30d");
+        assert_eq!(signer["defaultProfile"], "classic");
+        assert_eq!(signer["profiles"][0]["name"], "classic");
+        assert_eq!(signer["profiles"][1]["name"], "shortlived");
+        assert_eq!(signer["profiles"][1]["leafValidity"], "6h");
+        assert_eq!(
+            signer["profiles"][1]["description"],
+            "shortlived certificates"
+        );
+        assert!(signer.get("upstream").is_none(), "a local CA has none");
+        assert_eq!(json["listeners"], serde_json::json!(["server"]));
+    }
+
+    /// A relay says where it relays, how it proves control and where its
+    /// records go, and nothing it authenticates with: every credential the
+    /// configuration holds is set here, and none reaches the document.
+    #[test]
+    fn a_relay_summary_carries_no_credential() {
+        let mut signer = SignerConfig {
+            backend: "relay".to_string(),
+            ..SignerConfig::default()
+        };
+        let relay = &mut signer.relay;
+        relay.directory_url = "https://robot:hunter2@acme.example/directory".to_string();
+        relay.challenge_strategy = "dns01".to_string();
+        relay.profile = "shortlived".to_string();
+        relay.leaf_validity = ConfigDuration::parse("7d").unwrap();
+        relay.account_key_path = "/secret/account.key".to_string();
+        relay.eab.kid = "kid-canary".to_string();
+        relay.eab.hmac_key = "hmac-canary".to_string();
+        relay.dns01.provider = "rfc2136".to_string();
+        relay.dns01.rfc2136.zone = "acme.example.".to_string();
+        relay.dns01.rfc2136.tsig_key_name = "tsig-name-canary.".to_string();
+        relay.dns01.rfc2136.tsig_key_secret = "tsig-secret-canary".to_string();
+        relay.dns01.rfc2136.tsig_key_secret_file = "/secret/tsig".to_string();
+        relay.dns01.cloudflare.api_token = "cloudflare-canary".to_string();
+
+        let summary = SignerSummary::from_config(&signer);
+        let json = render_endpoint_json(&EndpointSummary {
+            name: "le".to_string(),
+            base_url: "https://ca.example/endpoint/le".to_string(),
+            challenge_bypass: false,
+            eab_enabled: false,
+            signer: summary,
+            listeners: vec![],
+        });
+        let signer = &json["signer"];
+        assert_eq!(signer["backend"], "relay");
+        assert_eq!(signer["upstream"], "https://acme.example/directory");
+        assert_eq!(signer["challengeStrategy"], "dns01");
+        assert_eq!(signer["forcedProfile"], "shortlived");
+        assert_eq!(signer["leafValidity"], "7d");
+        assert_eq!(signer["dnsProvider"], "rfc2136");
+        assert_eq!(signer["dnsZone"], "acme.example.");
+
+        let text = json.to_string();
+        for secret in [
+            "hunter2",
+            "robot",
+            "/secret/",
+            "kid-canary",
+            "hmac-canary",
+            "tsig-name-canary",
+            "tsig-secret-canary",
+            "cloudflare-canary",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
+    }
+
+    /// The alias zone is the one written to, so it wins over the provider's.
+    /// A relay asking for no lifetime shows none; a non-dns01 one no provider.
+    #[test]
+    fn a_relay_summary_names_the_alias_zone_and_omits_what_is_unset() {
+        let mut signer = SignerConfig {
+            backend: "relay".to_string(),
+            ..SignerConfig::default()
+        };
+        signer.relay.challenge_strategy = "dns01".to_string();
+        signer.relay.dns01.challenge_alias = "alias.example.".to_string();
+        signer.relay.dns01.rfc2136.zone = "lab.".to_string();
+        let summary = SignerSummary::from_config(&signer);
+        assert_eq!(summary.dns_zone.as_deref(), Some("alias.example."));
+        assert_eq!(summary.leaf_validity, None);
+        assert_eq!(summary.forced_profile, None);
+
+        signer.relay.challenge_strategy = "http01".to_string();
+        let summary = SignerSummary::from_config(&signer);
+        assert_eq!(summary.dns_provider, None);
+        assert_eq!(summary.dns_zone, None);
+
+        signer.backend = "custom".to_string();
+        assert_eq!(
+            SignerSummary::from_config(&signer),
+            SignerSummary {
+                backend: "custom".to_string(),
+                ..SignerSummary::default()
+            }
+        );
+    }
+
+    #[test]
+    fn userinfo_is_dropped_from_the_authority_only() {
+        assert_eq!(
+            without_userinfo("https://u:p@host.example/dir"),
+            "https://host.example/dir"
+        );
+        assert_eq!(
+            without_userinfo("https://host.example/a@b"),
+            "https://host.example/a@b"
+        );
+        assert_eq!(without_userinfo("not a url"), "not a url");
+    }
+
+    /// Each listener whose certificate the endpoint issues, and only those.
+    #[test]
+    fn listeners_are_the_ones_naming_the_endpoint() {
+        let mut config = Config::default();
+        config.server.tls.acme.endpoint = "le".to_string();
+        config.admin.tls.acme.endpoint = "le".to_string();
+        assert_eq!(listeners_of(&config, "le"), ["server", "admin"]);
+        config.admin.tls.acme.endpoint = "internal".to_string();
+        assert_eq!(listeners_of(&config, "le"), ["server"]);
+        assert_eq!(listeners_of(&config, "internal"), ["admin"]);
+        assert!(listeners_of(&config, "other").is_empty());
+    }
 
     #[tokio::test]
     async fn render_account_json_includes_id_and_base_fields() {

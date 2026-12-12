@@ -3086,8 +3086,12 @@ async fn endpoints_reports_the_endpoints_actually_mounted() {
             // there is no `http-01` responder on port 80 in a test.
             challenge_bypass: true,
             eab_enabled: false,
+            signer: acme_proxy_admin::admin::SignerSummary::from_config(&admin_config().signer),
+            listeners: vec![],
         })
     );
+    assert_eq!(endpoints[0]["signer"]["backend"], "local_ca");
+    assert_eq!(endpoints[0]["listeners"], serde_json::json!([]));
 }
 
 /// `filter show`, behind a session — and the live policy rather than a rebuilt

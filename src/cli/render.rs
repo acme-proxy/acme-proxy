@@ -719,7 +719,7 @@ fn totp_state(user: &AdminUser, palette: Palette) -> String {
     }
 }
 
-/// One line: `name  challenges  eab  directory`.
+/// One line: `name  signer  challenges  eab  directory`.
 ///
 /// `endpoint list`'s row. The directory URL comes **last** despite being the
 /// field an operator most often copies, because it is the only one here with no
@@ -741,8 +741,9 @@ pub fn render_endpoint_line(endpoint: &EndpointSummary, palette: Palette) -> Str
         palette.status(&format!("{:<9}", "validated"))
     };
     format!(
-        "{:<20}  challenges={}  eab={:<3}  {}",
+        "{:<20}  signer={:<8}  challenges={}  eab={:<3}  {}",
         endpoint.name,
+        endpoint.signer.backend,
         challenges,
         if endpoint.eab_enabled { "on" } else { "off" },
         endpoint.directory_url(),
@@ -972,11 +973,17 @@ mod tests {
             base_url: "https://ca.example.com/endpoint/le".to_string(),
             challenge_bypass: false,
             eab_enabled: true,
+            signer: acme_proxy_admin::admin::SignerSummary {
+                backend: "relay".to_string(),
+                ..Default::default()
+            },
+            listeners: vec![],
         };
 
         let plain = render_endpoint_line(&endpoint, Palette::plain());
         assert!(plain.contains("https://ca.example.com/endpoint/le/directory"));
         assert!(plain.contains("challenges=validated"));
+        assert!(plain.contains("signer=relay "), "{plain}");
         assert!(plain.contains("eab=on"));
         assert_eq!(
             strip_ansi(&render_endpoint_line(&endpoint, colour())),

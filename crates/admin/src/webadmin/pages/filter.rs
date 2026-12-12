@@ -33,7 +33,10 @@ pub async fn get_endpoint_filter(
         "endpoints",
         &format!("Filter policy: {}", endpoint.name),
     );
-    context.insert("endpoint".to_string(), endpoint_row(endpoint));
+    context.insert(
+        "endpoint".to_string(),
+        endpoint_row(endpoint, &state.config),
+    );
     context.insert(
         "policy".to_string(),
         policy_json(&endpoint.name, &endpoint.filter),

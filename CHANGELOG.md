@@ -144,6 +144,13 @@ migrated configuration before restarting.
 
 ### Added
 
+- **An endpoint's listing says what signs for it.** `/ui/endpoints`,
+  `GET /api/endpoints` and `acme-proxy endpoint list --json` gain a `signer`
+  object (the backend; a local CA's leaf lifetime, ACME profiles and default;
+  a relay's upstream, challenge strategy, forced profile, DNS provider and
+  zone) and `listeners`, the listeners whose certificate the endpoint issues.
+  Read from the configuration, never from an upstream, and never a
+  credential. `endpoint list` prints `signer=<backend>` on each line.
 - **The account a listener renews its own TLS certificate through is labelled**
   as this server's: `(listener)` in `acme-proxy account list` and a line in
   `account show`, a badge in the web admin's listing and card, and
