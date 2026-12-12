@@ -533,8 +533,8 @@ Two deadlines apply, and whichever comes first wins:
 
 | Key | Default | |
 |---|---|---|
-| `admin.session_ttl` | `43200` (12 h) | absolute; never extended |
-| `admin.session_idle_timeout` | `3600` (1 h) | advanced on use |
+| `admin.session_ttl` | `"12h"` | absolute; never extended |
+| `admin.session_idle_timeout` | `"1h"` | advanced on use |
 
 The idle deadline is advanced at most once a minute, so a page polling every few
 seconds is not a stream of database writes.

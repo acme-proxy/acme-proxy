@@ -292,7 +292,7 @@ variable, to writing it in the file.
 A file holding the client secret, trailing whitespace trimmed. Wins over
 `client_secret`. Read at startup and on reload.
 
-**`scopes`** (`List`) — *Default: `["openid", "profile", "email"]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__SCOPES`*
+**`scopes`** (`Array`) — *Default: `["openid", "profile", "email"]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__SCOPES`*
 
 Scopes requested. `openid` is added if missing. Some providers release groups
 only for an extra scope (`groups`).
@@ -316,11 +316,11 @@ The claim holding the groups `roles` maps: an array of strings, or one string.
 Read `groups_claim` from the userinfo endpoint instead of the ID token, for a
 provider that keeps tokens small. The userinfo `sub` must be the token's.
 
-**`required_acr`** (`List`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__REQUIRED_ACR`*
+**`required_acr`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__REQUIRED_ACR`*
 
 Refuse a token whose `acr` is none of these. Empty accepts any.
 
-**`required_amr`** (`List`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__REQUIRED_AMR`*
+**`required_amr`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__REQUIRED_AMR`*
 
 Refuse a token whose `amr` lacks any of these — `["mfa"]` to insist the
 provider asked for a second factor. Empty accepts any.
@@ -334,7 +334,7 @@ behind an internal PKI.
 
 Bound on each call to the provider (discovery, key set, token, userinfo).
 
-**`roles.admin`** / **`roles.operator`** / **`roles.viewer`** (`List`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__ROLES__ADMIN`, `…__ROLES__OPERATOR`, `…__ROLES__VIEWER`*
+**`roles.admin`** / **`roles.operator`** / **`roles.viewer`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__OIDC__<NAME>__ROLES__ADMIN`, `…__ROLES__OPERATOR`, `…__ROLES__VIEWER`*
 
 The groups granting each [role](webadmin_users.md#roles), compared
 case-insensitively. Startup refuses a provider whose three lists are all empty.
@@ -416,7 +416,7 @@ in-chain matching rule in place of `group_filter`. Needs `group_search_base`.
 
 Bound on the whole exchange with the directory, connection included.
 
-**`roles.admin`** / **`roles.operator`** / **`roles.viewer`** (`List`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__LDAP__<NAME>__ROLES__ADMIN`, `…__ROLES__OPERATOR`, `…__ROLES__VIEWER`*
+**`roles.admin`** / **`roles.operator`** / **`roles.viewer`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_ADMIN__AUTH__LDAP__<NAME>__ROLES__ADMIN`, `…__ROLES__OPERATOR`, `…__ROLES__VIEWER`*
 
 The group DNs granting each role, compared case-insensitively. Startup refuses
 a directory whose three lists are all empty.

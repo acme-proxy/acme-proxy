@@ -169,7 +169,7 @@ The `[endpoints.<name>]` that issues the listener's certificate. Empty turns
 the feature off. Startup, and a reload, refuse a name that is not mounted, and
 refuse a set value while the listener's own `tls.enabled` is `false`.
 
-**`identifiers`** (`String array`) — *Default: `[]` | Env: `ACME_PROXY_SERVER__TLS__ACME__IDENTIFIERS`, `ACME_PROXY_ADMIN__TLS__ACME__IDENTIFIERS`*
+**`identifiers`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_SERVER__TLS__ACME__IDENTIFIERS`, `ACME_PROXY_ADMIN__TLS__ACME__IDENTIFIERS`*
 
 The DNS names the certificate is for. Empty means the host of the listener's
 base URL (`server.base_url` or `admin.base_url`). IP addresses are refused,

@@ -702,9 +702,9 @@ tsig_key_name = ""                  # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__
 tsig_key_secret = ""                # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET
 # A file holding the secret instead; wins over tsig_key_secret when set.
 tsig_key_secret_file = ""           # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE
-# hmac-sha256 (default), hmac-sha384 or hmac-sha512. HMAC-MD5 is deliberately
-# not offered.
-tsig_algorithm = "hmac-sha256"      # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM
+# hmac-sha256, hmac-sha384 or hmac-sha512; empty means hmac-sha256. HMAC-MD5
+# is deliberately not offered.
+tsig_algorithm = ""                 # ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM
 
 [signer.relay.dns01.script]
 # Runs once per record and action, with an EMPTY environment apart from PATH

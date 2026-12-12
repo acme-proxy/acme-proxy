@@ -58,7 +58,7 @@ an `allowed_ip` check would simply be read by nothing.
 | `custom` | `script_path`, `timeout`, `pass_stdin`, `args` | [custom](custom.md) |
 
 Defaults, where a type has one: `require_forward_confirm = true`,
-`timeout = "2s"` for `reverse_dns` and `5000` for `custom`,
+`timeout = "2s"` for `reverse_dns` and `"5s"` for `custom`,
 `pass_stdin = true`, `allow_wildcards = false`, `require_active = false`,
 `allowed_types = ["dns", "cn"]`.
 

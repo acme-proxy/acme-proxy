@@ -173,9 +173,9 @@ with three differences:
 
 Mail each account its own digest. It needs `email` in `notify.enabled`. Setting
 it without `email` is a startup error, because nothing else can deliver the
-mail. It also does nothing while `expiry.lead` is `0`.
+mail. It also does nothing while `expiry.lead` is `"0s"`.
 
-**`expiry.contact_domains`** (`List of Strings`) — *Default: `[]` | Env: `ACME_PROXY_NOTIFY__EXPIRY__CONTACT_DOMAINS`*
+**`expiry.contact_domains`** (`Array`) — *Default: `[]` | Env: `ACME_PROXY_NOTIFY__EXPIRY__CONTACT_DOMAINS`*
 
 The domains an account's contact must be at to be mailed. Each entry matches
 itself and every subdomain, case-insensitively: `example.com` admits

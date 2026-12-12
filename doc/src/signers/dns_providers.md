@@ -20,6 +20,36 @@ plugins, without the regional and little-used ones.
 A host with no provider here — Azure DNS, a registrar, an in-house IPAM — is the
 `script` provider's job.
 
+A whole endpoint, relaying to Let's Encrypt's staging CA and proving each name
+with a record written through Cloudflare. Every provider below slots in the
+same way: change `provider` and replace the last section with that provider's.
+
+```toml
+[endpoints.public]
+signer.backend = "relay"
+
+[endpoints.public.signer.relay]
+directory_url = "https://acme-staging-v02.api.letsencrypt.org/directory"
+contact = ["mailto:ops@example.com"]
+challenge_strategy = "dns01"
+
+[endpoints.public.signer.relay.dns01]
+provider = "cloudflare"
+
+[endpoints.public.signer.relay.dns01.propagation]
+mode = "delay"
+delay = "30s"
+
+[endpoints.public.signer.relay.dns01.cloudflare]
+api_token_file = "/etc/acme-proxy/cloudflare.token"
+zone = "example.com"
+zone_id = "0123456789abcdef0123456789abcdef"
+```
+
+Switch `directory_url` to production once a staging certificate has been
+issued. The sections can equally sit under the global `[signer.relay…]`, which
+every endpoint inherits.
+
 ### Help wanted: the API providers
 
 The seven API providers are new, and **none has yet run against its real
@@ -44,6 +74,29 @@ it went:
   it, the `signer_relay_dns_01_*` lines (run with
   `RUST_LOG=acme_proxy=debug` to see them all), and your
   `[signer.relay.dns01.<provider>]` section with its secrets removed.
+
+## Least privilege
+
+A record name a credential can write is a name it can get a certificate for,
+from any CA that validates by `dns-01`. Give each credential the least the
+provider allows:
+
+| Provider | Narrowest credential the provider offers |
+|---|---|
+| `rfc2136` | A TSIG key allowed to update only the challenge TXT records (BIND's `update-policy`) |
+| `cloudflare` | An API token with `Zone → DNS → Edit` on one zone |
+| `route53` | An IAM policy on one hosted zone (below) |
+| `google` | `roles/dns.editor` granted on one managed zone |
+| `ovh` | A consumer key whose access rules name one zone (below) |
+| `digitalocean` | A token with the `domain` scopes, which reach **every** domain of the account |
+| `linode` | A token with `Domains: Read/Write`, which reaches **every** domain of the account |
+| `dnsimple` | An account token, which reaches **every** zone of the account |
+
+For the last three, no credential is narrower than the whole account. Use
+[alias mode](relay.md#dns-alias-mode) with the alias zone in an account of its
+own, holding nothing else: the token can then write only there, and each real
+domain delegates its `_acme-challenge` name to it with a CNAME. The same keeps
+any provider's credential away from the zones that serve your users.
 
 ## What every provider does
 
@@ -99,6 +152,26 @@ secret at the same path rebuilds the signer, which reads it
 
 ## `rfc2136`
 
+```toml
+[signer.relay.dns01.rfc2136]
+server = "10.0.0.53:53"
+zone = "example.com."
+tsig_key_name = "acme-proxy"
+tsig_key_secret_file = "/etc/acme-proxy/tsig.secret"
+```
+
+With BIND, an `update-policy` in the zone lets that key write only TXT records
+at the challenge names, one `name` rule each. BIND takes a wildcard only as the
+leftmost label, so `_acme-challenge.*` cannot be granted in one rule; with
+[alias mode](relay.md#dns-alias-mode) there is a single name to grant:
+
+```text
+update-policy {
+    grant acme-proxy name _acme-challenge.www.example.com. TXT;
+    grant acme-proxy name _acme-challenge.api.example.com. TXT;
+};
+```
+
 ### `[signer.relay.dns01.rfc2136]`
 
 A dynamic DNS update (RFC 2136) signed with a TSIG key, sent to any
@@ -109,30 +182,36 @@ its `update` plugin. The default provider, and the one tied to no vendor.
 `tsig_key_secret_file`) default to `""` and are required once the provider is
 selected; `tsig_algorithm` is optional.
 
-**`server`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER`*
+**`server`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__SERVER`*
+
 `host:port` of the nameserver accepting the dynamic update, e.g. `10.0.0.53:53`.
 This is the update target, distinct from `dns.resolver`, which governs
 *lookups*.
 
-**`zone`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE`*
+**`zone`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__ZONE`*
+
 The zone the update is sent for, fully qualified with a trailing dot, e.g.
 `internal.company.com.`.
 
-**`tsig_key_name`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME`*
+**`tsig_key_name`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_NAME`*
+
 Name of the TSIG key the update is signed with.
 
-**`tsig_key_secret`** — *Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET`*
-The TSIG shared secret, in **standard** base64 — note this differs from EAB
-secrets, which are base64url. A value that is not valid base64 is a **startup
-error**, not a runtime one. This key is legitimately long-lived, so unlike a
-one-shot EAB credential it belongs in configuration; still keep it out of
-`config.toml`, in the environment variable or `tsig_key_secret_file`.
+**`tsig_key_secret`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET`*
+
+**Sensitive.** The TSIG shared secret, in **standard** base64 — note this
+differs from EAB secrets, which are base64url. A value that is not valid base64
+is a **startup error**, not a runtime one. This key is legitimately long-lived,
+so unlike a one-shot EAB credential it belongs in configuration; still keep it
+out of `config.toml`, in the environment variable or `tsig_key_secret_file`.
 
 **`tsig_key_secret_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_KEY_SECRET_FILE`*
+
 A file holding the TSIG secret, in the same standard base64; wins over
 `tsig_key_secret`.
 
 **`tsig_algorithm`** (`String`) — *Default: `""` (read as `hmac-sha256`) | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__RFC2136__TSIG_ALGORITHM`*
+
 The TSIG algorithm: `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Must match
 the key as your nameserver defines it.
 
@@ -243,6 +322,13 @@ A publish is one request. Cloudflare refuses a second identical record, so when
 a publish is refused this provider checks whether the value is there anyway —
 a retried attempt, or a concurrent order — and counts it published if so.
 
+```toml
+[signer.relay.dns01.cloudflare]
+api_token_file = "/etc/acme-proxy/cloudflare.token"
+zone = "example.com"
+zone_id = "0123456789abcdef0123456789abcdef"
+```
+
 ### `[signer.relay.dns01.cloudflare]`
 
 **`api_token`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__CLOUDFLARE__API_TOKEN`*
@@ -293,6 +379,14 @@ again and retried; any other refused batch fails at once. Only static keys
 are read: no instance profile, no role assumption, and only the commercial
 partition (`route53.amazonaws.com`).
 
+```toml
+[signer.relay.dns01.route53]
+access_key_id = "AKIAIOSFODNN7EXAMPLE"
+secret_access_key_file = "/etc/acme-proxy/route53.secret"
+hosted_zone_id = "Z0123456789ABC"
+zone = "example.com"
+```
+
 ### `[signer.relay.dns01.route53]`
 
 **`access_key_id`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__ROUTE53__ACCESS_KEY_ID`*
@@ -337,6 +431,14 @@ change `done`, before the propagation delay, bounded as for `route53`. `done`
 means the update was sent to Cloud DNS's nameservers, not that every one of
 them serves it yet, so keep a propagation delay here too.
 
+```toml
+[signer.relay.dns01.google]
+credentials_file = "/etc/acme-proxy/clouddns.json"
+project = "my-project"
+managed_zone = "example-com"
+zone = "example.com"
+```
+
 ### `[signer.relay.dns01.google]`
 
 **`credentials_file`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__GOOGLE__CREDENTIALS_FILE`*
@@ -358,7 +460,15 @@ The managed zone's DNS name, e.g. `example.com`.
 ## `digitalocean`
 
 DigitalOcean's DNS, with a personal access token. Give the token the `domain`
-scopes it needs (`create`, `read`, `delete`) and nothing else.
+scopes it needs (`create`, `read`, `delete`) and nothing else. Those scopes
+reach every domain of the account, not one: see [Least
+privilege](#least-privilege).
+
+```toml
+[signer.relay.dns01.digitalocean]
+api_token_file = "/etc/acme-proxy/digitalocean.token"
+zone = "example.com"
+```
 
 ### `[signer.relay.dns01.digitalocean]`
 
@@ -377,13 +487,25 @@ The domain as DigitalOcean lists it, e.g. `example.com`.
 ## `linode`
 
 Linode's (Akamai Cloud's) DNS, with a personal access token limited to
-`Domains: Read/Write`. A retraction asks Linode for the TXT records at the
-challenge name only (an `X-Filter` header), not the whole domain's records.
+`Domains: Read/Write`, which reaches every domain of the account (see [Least
+privilege](#least-privilege)). A retraction asks Linode for the TXT records at
+the challenge name only (an `X-Filter` header), not the whole domain's records.
 
 **Linode is slow.** Its nameservers pick a change up on a schedule — certbot
 waits two minutes by default — and its shortest TTL is 300 seconds. Set
 `propagation.mode = "delay"` with a `delay` of at least `"120s"`, and raise
 `signer.relay.poll_timeout` well above it.
+
+```toml
+[signer.relay.dns01.linode]
+api_token_file = "/etc/acme-proxy/linode.token"
+domain_id = "1234567"
+zone = "example.com"
+
+[signer.relay.dns01.propagation]
+mode = "delay"
+delay = "120s"
+```
 
 ### `[signer.relay.dns01.linode]`
 
@@ -405,7 +527,18 @@ The domain's name, e.g. `example.com`.
 
 ## `dnsimple`
 
-DNSimple's v2 API, with an account access token.
+DNSimple's v2 API, with an **account** access token (Account → Access tokens),
+not a user token: a user token reaches every account its user belongs to, an
+account token only that account. Either reaches every zone of its account (see
+[Least privilege](#least-privilege)). `account_id` is the number in the
+account's dashboard URL.
+
+```toml
+[signer.relay.dns01.dnsimple]
+api_token_file = "/etc/acme-proxy/dnsimple.token"
+account_id = "12345"
+zone = "example.com"
+```
 
 ### `[signer.relay.dns01.dnsimple]`
 
@@ -427,18 +560,45 @@ The zone's name, e.g. `example.com`.
 
 ## `ovh`
 
-OVHcloud's API. Create an application for your region (for Europe,
-`https://eu.api.ovh.com/createApp/`), then a consumer key limited to these
-access rules, with your zone in place of `example.com`:
+OVHcloud's API, in three steps, each against your account's region:
 
-```text
-GET    /domain/zone/example.com/*
-POST   /domain/zone/example.com/*
-DELETE /domain/zone/example.com/*
-```
+| `endpoint` | API | Create the application at |
+|---|---|---|
+| `ovh-eu` | `https://eu.api.ovh.com/1.0` | `https://eu.api.ovh.com/createApp/` |
+| `ovh-ca` | `https://ca.api.ovh.com/1.0` | `https://ca.api.ovh.com/createApp/` |
+| `ovh-us` | `https://api.us.ovhcloud.com/1.0` | `https://api.us.ovhcloud.com/createApp/` |
+
+1. **Create an application** at the address for your region. It gives an
+   application key and an application secret.
+2. **Request a consumer key** limited to your zone, with your application key
+   and your zone in place of `example.com`:
+
+   ```sh
+   curl -X POST https://eu.api.ovh.com/1.0/auth/credential \
+     -H "X-Ovh-Application: $APPLICATION_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{"accessRules": [
+           {"method": "GET",    "path": "/domain/zone/example.com/*"},
+           {"method": "POST",   "path": "/domain/zone/example.com/*"},
+           {"method": "DELETE", "path": "/domain/zone/example.com/*"}
+         ]}'
+   ```
+
+   The answer holds a `consumerKey` and a `validationUrl`.
+3. **Open the `validationUrl`**, sign in, and choose how long the key lives
+   ("Unlimited" for a server). The key does nothing until this is done.
 
 Every request is signed and timed against OVH's own clock, which is read once.
 Every change is followed by a zone refresh, without which OVH does not serve it.
+
+```toml
+[signer.relay.dns01.ovh]
+endpoint = "ovh-eu"
+application_key = "7kbG7Bk7S9Nt7ZSV"
+application_secret_file = "/etc/acme-proxy/ovh.secret"
+consumer_key_file = "/etc/acme-proxy/ovh.consumer"
+zone = "example.com"
+```
 
 ### `[signer.relay.dns01.ovh]`
 

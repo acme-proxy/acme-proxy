@@ -32,7 +32,7 @@ sequenceDiagram
     P->>U: newOrder (same identifiers)
     U-->>P: 201, upstream order pending
     alt challenge_strategy = dns01
-        P->>P: publish TXT via RFC 2136 + TSIG
+        P->>P: publish TXT through the DNS provider
     else challenge_strategy = http01
         P->>P: publish token on its own /.well-known route
     else challenge_strategy = bypass
@@ -391,7 +391,7 @@ change applied, before the delay starts.
 
 **`delay`** (`Duration`) — *Default: `"30s"` | Env: `ACME_PROXY_SIGNER__RELAY__DNS01__PROPAGATION__DELAY`*
 
-Seconds to wait under `delay`; ignored under `none`. Zero is refused (use
+How long to wait under `delay`; ignored under `none`. Zero is refused (use
 `none`), and so is a value not less than `poll_timeout`, which bounds the
 whole relay attempt. The delay runs **once per order**: every record is
 published first, then the relay waits, then it asks the upstream to validate
