@@ -49,6 +49,12 @@
                placeholder="hex, no separators"
                value="{{ filters.certSerial | default('') }}">
       </div>
+      <div class="field">
+        <label for="profile">ACME profile</label>
+        <input type="text" id="profile" name="profile"
+               placeholder="exact name"
+               value="{{ filters.profile | default('') }}">
+      </div>
       {% include "partials/_filter_meta.html" %}
     </form>
   </div>

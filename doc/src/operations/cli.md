@@ -313,7 +313,7 @@ Read it without installing anything with `acme-proxy man | man -l -`.
 
 | Command | Flags |
 | --- | --- |
-| `order list` | `--endpoint <name>`, `--account-id <id>`, `--status <status>`, `--identifier <name>`, `--identifier-contains <text>`, `--cert-serial <hex>`, `--expiring-in <days>`, `--hide-superseded`, `--limit <n>`, `--offset <n>`, `--json` |
+| `order list` | `--endpoint <name>`, `--account-id <id>`, `--status <status>`, `--identifier <name>`, `--identifier-contains <text>`, `--cert-serial <hex>`, `--profile <name>`, `--expiring-in <days>`, `--hide-superseded`, `--limit <n>`, `--offset <n>`, `--json` |
 | `order show <id>` | `--json` |
 | `order chain <id>` | — |
 | `order delete <id>` | *(prompts)* |
@@ -349,12 +349,14 @@ Read it without installing anything with `acme-proxy man | man -l -`.
   asked for. The time left is in days, or hours or minutes under a day, and
   is coloured as `/ui/expiring` colours it: relative to the certificate's own
   lifetime (see the expiry list in [Web admin](webadmin.md)).
-- **`--status`, `--account-id`, `--identifier`, `--identifier-contains` and
-  `--cert-serial` are refused with `--expiring-in`**, by name. The expiry
-  listing is issued, unrevoked certificates by definition, has no account
-  predicate and is ordered by expiry, so any of them would silently mean
-  something other than it does elsewhere — the rule `--status` and `audit list
-  --event` already follow.
+- `--profile <name>` keeps the orders issued under that
+  [ACME profile](../features/acme_profiles.md), matched exactly.
+- **`--status`, `--account-id`, `--identifier`, `--identifier-contains`,
+  `--cert-serial` and `--profile` are refused with `--expiring-in`**, by
+  name. The expiry listing is issued, unrevoked certificates by definition,
+  has no account predicate and is ordered by expiry, so any of them would
+  silently mean something other than it does elsewhere — the rule `--status`
+  and `audit list --event` already follow.
 - `order show` prints one field per line, omitting every field that was not
   recorded rather than rendering it empty — the shape `audit show` and `account
   show` have. It covers the certificate's serial and the leaf's own `notAfter`

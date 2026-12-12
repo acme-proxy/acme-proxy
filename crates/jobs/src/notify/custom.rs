@@ -223,6 +223,8 @@ esac
             cert_serial: "AA:BB".to_string(),
             identifiers: vec!["example.com".to_string()],
             client_ip: None,
+            profile: None,
+            not_after: None,
         });
         assert!(backend.send(&event).await.is_ok());
     }

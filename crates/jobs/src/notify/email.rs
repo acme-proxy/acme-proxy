@@ -294,6 +294,8 @@ mod tests {
             cert_serial: "AA:BB".to_string(),
             identifiers: vec!["example.com".to_string()],
             client_ip: Some("203.0.113.1".to_string()),
+            profile: None,
+            not_after: None,
         });
         // Delivery itself needs a real SMTP server; a loopback-listener test
         // would only prove `AsyncSmtpTransport` connects, not this backend's
@@ -303,6 +305,58 @@ mod tests {
         let body = render(&notifier.env, "email/certificate_issued.body.j2", &event).unwrap();
         assert!(subject.contains("le"));
         assert!(body.contains("example.com"));
+    }
+
+    /// The ACME profile and the expiry, when there are some, and no empty
+    /// lines for them when there are not.
+    #[tokio::test]
+    async fn the_certificate_issued_mail_names_its_profile_and_expiry() {
+        let notifier =
+            EmailNotifier::from_config(&cfg(), Arc::new(build_environment("")), false).unwrap();
+        let data = CertificateIssuedData {
+            endpoint: "le".to_string(),
+            order_id: "ord-1".to_string(),
+            account_id: "acc-1".to_string(),
+            cert_serial: "aabb".to_string(),
+            identifiers: vec!["example.com".to_string()],
+            client_ip: None,
+            profile: Some("shortlived".to_string()),
+            not_after: Some("2026-12-12T18:00:00Z".to_string()),
+        };
+        let body = render(
+            &notifier.env,
+            "email/certificate_issued.body.j2",
+            &NotifyEvent::CertificateIssued(data.clone()),
+        )
+        .unwrap();
+        assert!(body.contains("Expires: 2026-12-12T18:00:00Z"), "{body}");
+        assert!(body.contains("ACME profile: shortlived"), "{body}");
+
+        let bare = render(
+            &notifier.env,
+            "email/certificate_issued.body.j2",
+            &NotifyEvent::CertificateIssued(CertificateIssuedData {
+                profile: None,
+                not_after: None,
+                ..data
+            }),
+        )
+        .unwrap();
+        assert!(!bare.contains("Expires"), "{bare}");
+        assert!(!bare.contains("ACME profile"), "{bare}");
+    }
+
+    /// A notification queued before `profile` and `not_after` existed still
+    /// deserialises.
+    #[test]
+    fn an_issued_payload_without_the_new_members_still_reads() {
+        let old = serde_json::json!({
+            "endpoint": "le", "order_id": "o", "account_id": "a",
+            "cert_serial": "aa", "identifiers": ["x.example"], "client_ip": null
+        });
+        let data: CertificateIssuedData = serde_json::from_value(old).unwrap();
+        assert_eq!(data.profile, None);
+        assert_eq!(data.not_after, None);
     }
 
     /// An empty `to` is only accepted with `allow_empty_to` — the shape the

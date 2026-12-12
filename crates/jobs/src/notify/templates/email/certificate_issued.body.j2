@@ -3,6 +3,12 @@ A certificate was issued on endpoint "{{ endpoint }}".
 Order ID: {{ order_id }}
 Account ID: {{ account_id }}
 Serial: {{ cert_serial }}
+{%- if not_after %}
+Expires: {{ not_after }}
+{%- endif %}
+{%- if profile %}
+ACME profile: {{ profile }}
+{%- endif %}
 Identifiers:
 {%- for id in identifiers %}
   - {{ id }}

@@ -2513,6 +2513,61 @@ async fn the_endpoints_page_warns_when_an_endpoint_bypasses_validation() {
     assert!(body.contains(&format!(r#"href="/ui/endpoints/{ENDPOINT}/filter""#)));
 }
 
+/// The orders list shows each order's ACME profile as a link that filters on
+/// it, offers the filter itself, and the order card names it.
+#[tokio::test]
+async fn the_orders_page_shows_and_filters_by_acme_profile() {
+    use acme_proxy_store::order::Order;
+
+    let (app, database, session) = test_admin_app_logged_in(admin_config()).await;
+    let ids = seed(&database, 2).await;
+    let order = Order::find_by_account(ids[0].parse().unwrap(), &database)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    sqlx::query("UPDATE orders SET profile = 'shortlived' WHERE id = ?")
+        .bind(order.id)
+        .execute(database.raw_pool())
+        .await
+        .unwrap();
+
+    let body = html_body(admin_page(&app, "/ui/orders", Some(&session), false).await).await;
+    assert!(body.contains("<th>ACME profile</th>"), "{body}");
+    assert!(
+        body.contains(r#"<input type="text" id="profile" name="profile""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<a href="/ui/orders?profile=shortlived"><code>shortlived</code></a>"#),
+        "{body}"
+    );
+
+    let filtered =
+        html_body(admin_page(&app, "/ui/orders?profile=shortlived", Some(&session), false).await)
+            .await;
+    assert!(filtered.contains(&order.id.to_string()), "{filtered}");
+    assert!(
+        !filtered.contains(&ids[1]),
+        "the other account's order: {filtered}"
+    );
+
+    let card = html_body(
+        admin_page(
+            &app,
+            &format!("/ui/orders/{}", order.id),
+            Some(&session),
+            false,
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        card.contains("<dt>ACME profile</dt><dd><code>shortlived</code></dd>"),
+        "{card}"
+    );
+}
+
 /// What signs for each endpoint, its ACME profiles with the default marked,
 /// and the listener whose certificate it issues.
 #[tokio::test]

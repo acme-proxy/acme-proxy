@@ -59,6 +59,9 @@ Triggered when an order is finalized and the signer mints a certificate.
 - `cert_serial` (String) - Hex-encoded serial number
 - `identifiers` (List of Strings) - The SANs/Domains requested
 - `client_ip` (Option&lt;String&gt;)
+- `profile` (Option&lt;String&gt;) - The
+  [ACME profile](../features/acme_profiles.md) the order was issued under
+- `not_after` (Option&lt;String&gt;) - The certificate's expiry, RFC 3339
 
 **Example (`webhook/certificate_issued.j2`)**:
 ```jinja

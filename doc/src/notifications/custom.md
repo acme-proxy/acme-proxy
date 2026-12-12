@@ -122,7 +122,9 @@ event's own fields plus a `"hook"` key naming the event — the same data the
   "account_id": "…",
   "cert_serial": "…",
   "identifiers": ["a.example.com", "b.example.com"],
-  "client_ip": "203.0.113.5"
+  "client_ip": "203.0.113.5",
+  "profile": "shortlived",
+  "not_after": "2026-12-12T18:00:00Z"
 }
 ```
 

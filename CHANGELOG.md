@@ -159,6 +159,13 @@ migrated configuration before restarting.
   `lifetimeSeconds`.
 - **The overview's expiry tile counts only what nothing has replaced**, and
   opens the list with replaced certificates hidden.
+- **Orders filter by ACME profile.** `/ui/orders` has an ACME profile column
+  (each a link that filters on it) and field, `GET /api/orders` takes
+  `profile=`, and `order list` takes `--profile` (refused with
+  `--expiring-in`, by name).
+- **`certificate_issued` names its ACME profile and expiry**: `profile` and
+  `not_after` (RFC 3339) in every notification's payload and template, shown
+  in the default mail and webhook text when set.
 - **The account a listener renews its own TLS certificate through is labelled**
   as this server's: `(listener)` in `acme-proxy account list` and a line in
   `account show`, a badge in the web admin's listing and card, and

@@ -258,6 +258,14 @@ async fn certificate_issued_dispatches_with_the_order_id_and_identifiers() {
         issued.client_ip.is_some(),
         "the synchronous path has a request in scope"
     );
+    assert!(
+        issued
+            .not_after
+            .as_deref()
+            .is_some_and(|not_after| not_after.contains('T')),
+        "the leaf's expiry, as RFC 3339: {issued:?}"
+    );
+    assert_eq!(issued.profile, None, "the memory CA offers no profiles");
 }
 
 #[tokio::test]

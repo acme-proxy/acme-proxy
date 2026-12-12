@@ -322,7 +322,7 @@ blanks.
 | `PATCH` | `/api/accounts/{id}` | `{contact: [...]}` |
 | `POST` | `/api/accounts/{id}/deactivate` | |
 | `DELETE` | `/api/accounts/{id}` | cascades to the account's orders; `409 live_certificates` while one holds a live certificate |
-| `GET` | `/api/orders?endpoint=&accountId=&status=&identifier=&identifierContains=&certSerial=&limit=&offset=` | `identifier` is exact, `identifierContains` a substring, the two mutually exclusive; `certSerial` is the issued leaf's serial |
+| `GET` | `/api/orders?endpoint=&accountId=&status=&identifier=&identifierContains=&certSerial=&profile=&limit=&offset=` | `identifier` is exact, `identifierContains` a substring, the two mutually exclusive; `certSerial` is the issued leaf's serial; `profile` the ACME profile, exactly |
 | `GET` | `/api/orders/{id}` | order + authorizations + challenges, plus `certificatePem` once issued |
 | `POST` | `/api/orders/{id}/revoke` | `{reason}` optional |
 | `DELETE` | `/api/orders/{id}` | `409 live_certificates` while its certificate is live |

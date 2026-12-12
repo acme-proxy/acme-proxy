@@ -55,6 +55,9 @@ pub struct OrderListParams {
         deserialize_with = "empty_is_absent_serial"
     )]
     pub cert_serial: Option<String>,
+    /// Exact ACME profile match.
+    #[serde(default, deserialize_with = "empty_is_absent")]
+    pub profile: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -123,12 +126,13 @@ pub(crate) fn order_query(
         identifier: params.identifier,
         identifier_contains: params.identifier_contains,
         cert_serial: params.cert_serial,
+        profile: params.profile,
         limit: page.limit,
         offset: page.offset,
     })
 }
 
-/// `GET /api/orders?endpoint=&accountId=&status=&identifier=&identifierContains=&certSerial=&limit=&offset=`
+/// `GET /api/orders?endpoint=&accountId=&status=&identifier=&identifierContains=&certSerial=&profile=&limit=&offset=`
 pub async fn list_orders(
     State(state): State<AdminState>,
     Query(params): Query<OrderListParams>,
