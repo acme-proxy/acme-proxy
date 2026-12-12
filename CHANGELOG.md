@@ -305,6 +305,15 @@ migrated configuration before restarting.
 
 ### Fixed
 
+- **A listener's own certificate request no longer carries rcgen's placeholder
+  subject.** `listener_csr` built its parameters with `CertificateParams::new`,
+  which fills everything it does not name from `Default` — and rcgen's default
+  subject is the literal `CN=rcgen self signed cert`. A CA collects the
+  `CommonName` among the names it has to certify, so an order placed through a
+  `relay` endpoint answered `Cannot issue for "rcgen self signed cert": Domain
+  name contains an invalid character` — a refusal stated rather than retried —
+  and a `custom` script was handed the same placeholder. The subject is now
+  emptied: the names are in the SAN, where RFC 5280 §4.2.1.6 wants them.
 - **A relayed `dns-01` record is removed when its attempt runs out of time.**
   The job's per-attempt timeout (`signer.relay.poll_timeout`) cut the attempt
   off before its cleanup ran, and the next attempt skipped the authorization,
