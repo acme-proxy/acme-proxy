@@ -500,8 +500,40 @@ impl<T: ?Sized> SignerSet<T> {
 
 /// The identity a `[signer]` configuration is shared and reused under; see
 /// [`build_backends`].
+///
+/// A digest rather than the rendering itself: an inline secret is part of
+/// the configuration, and the key should not carry it in clear. The secret
+/// files a backend reads at construction go in by their **contents**, since
+/// their paths alone do not move when a file is rotated in place (a Vault
+/// agent, a Kubernetes secret): a reload after a rotation must rebuild the
+/// backend, not keep the one holding the revoked credential.
 fn identity_key(cfg: &SignerConfig, parts: &SignerParts) -> String {
-    format!("{cfg:?}|{}", parts.egress.identity)
+    use ring::digest::{Context, SHA256, digest};
+    let mut context = Context::new(&SHA256);
+    context.update(format!("{cfg:?}|{}", parts.egress.identity).as_bytes());
+    for path in secret_files(cfg) {
+        context.update(b"\0");
+        context.update(path.as_bytes());
+        match std::fs::read(path) {
+            Ok(contents) => {
+                context.update(b"=");
+                context.update(digest(&SHA256, &contents).as_ref());
+            }
+            // Building fails on it and says why; the key only has to differ
+            // from a readable file's.
+            Err(_) => context.update(b"!"),
+        }
+    }
+    hex::encode(context.finish())
+}
+
+/// The secret files the backend `cfg` builds reads its credentials from.
+fn secret_files(cfg: &SignerConfig) -> Vec<&str> {
+    let files = match cfg.backend.as_str() {
+        "local_ca" => vec![cfg.local_ca.pkcs11.pin_file.as_str()],
+        _ => Vec::new(),
+    };
+    files.into_iter().filter(|path| !path.is_empty()).collect()
 }
 
 /// One instance per profile, shared between identical configurations and
@@ -696,6 +728,38 @@ mod tests {
             identity: identity.to_string(),
         });
         parts
+    }
+
+    /// A secret file rotated in place moves the identity although its path
+    /// did not, so a reload after a rotation rebuilds the backend holding the
+    /// old credential. And the identity carries no secret in clear.
+    #[tokio::test]
+    async fn a_secret_file_rotated_in_place_moves_the_identity() {
+        let dir = acme_proxy_core::testutil::TempDir::new("identity");
+        let pin = dir.join("pin");
+        std::fs::write(&pin, "first").unwrap();
+        let mut cfg = SignerConfig {
+            backend: "local_ca".to_string(),
+            ..SignerConfig::default()
+        };
+        cfg.local_ca.pkcs11.pin_file = pin.display().to_string();
+        let parts = parts().await;
+
+        let before = identity_key(&cfg, &parts);
+        assert_eq!(identity_key(&cfg, &parts), before);
+        std::fs::write(&pin, "rotated").unwrap();
+        let after = identity_key(&cfg, &parts);
+        assert_ne!(after, before);
+        std::fs::remove_file(&pin).unwrap();
+        assert_ne!(identity_key(&cfg, &parts), after);
+
+        cfg.local_ca.pkcs11.pin = "inline-secret".to_string();
+        assert!(!identity_key(&cfg, &parts).contains("inline-secret"));
+
+        // A backend that reads no secret file is keyed on its configuration
+        // alone.
+        cfg.backend = "custom".to_string();
+        assert!(secret_files(&cfg).is_empty());
     }
 
     fn profile(name: &str, signer: SignerConfig) -> acme_proxy_core::config::ProfileConfig {
