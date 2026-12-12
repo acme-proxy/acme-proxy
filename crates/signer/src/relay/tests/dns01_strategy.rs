@@ -15,6 +15,8 @@ struct StubUpdater {
     published_at: std::sync::Mutex<Option<std::time::Instant>>,
     deleted_at: std::sync::Mutex<Option<std::time::Instant>>,
     fail: bool,
+    /// How long each retraction takes, so a test can catch one in flight.
+    delete_delay: Option<Duration>,
 }
 
 #[async_trait]
@@ -31,6 +33,9 @@ impl dns01::DnsUpdater for StubUpdater {
         Ok(())
     }
     async fn delete_txt(&self, name: &str, value: &str) -> Result<(), String> {
+        if let Some(delay) = self.delete_delay {
+            tokio::time::sleep(delay).await;
+        }
         self.deleted
             .lock()
             .unwrap()
@@ -518,16 +523,17 @@ async fn dns01_fails_when_the_record_cannot_be_published() {
     let dir = TempDir::new("upstream");
     let db = database().await;
     let queue = test_queue(db.clone());
+    let updater = Arc::new(StubUpdater {
+        fail: true,
+        ..StubUpdater::default()
+    });
     let signer = with_updater(
         RelaySigner::from_config(
             &config(&upstream, &dir),
             &relay_parts(db.clone(), no_notifiers(), queue.clone()),
         )
         .unwrap(),
-        Arc::new(StubUpdater {
-            fail: true,
-            ..StubUpdater::default()
-        }),
+        updater.clone(),
     );
     let _runner = TestRunner::start(queue, &signer);
     let order = ready_order(db.clone()).await;
@@ -547,6 +553,123 @@ async fn dns01_fails_when_the_record_cannot_be_published() {
         0,
         "nothing should be triggered when the record was never published"
     );
+    // The refused update is retracted all the same: a server that answered an
+    // error may still have applied it.
+    assert!(
+        !updater.deleted.lock().unwrap().is_empty(),
+        "a refused publish must still be retracted"
+    );
+}
+
+/// The job runner's per-attempt timeout drops the attempt mid-wait, before the
+/// explicit retraction: the record is retracted all the same. Nothing else
+/// would retract it — the next attempt skips an authorization the upstream no
+/// longer holds `pending`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_cut_off_by_its_lease_still_retracts_its_record() {
+    let upstream = testsrv::start(Script {
+        pose_challenge: true,
+        ..Script::default()
+    })
+    .await;
+    let dir = TempDir::new("upstream");
+    let db = database().await;
+    let queue = test_queue(db.clone());
+    let updater = Arc::new(StubUpdater::default());
+    // A propagation wait far past the attempt's one-second budget, so the
+    // runner drops the attempt while it sleeps.
+    let signer = with_propagation(
+        with_updater(
+            RelaySigner::from_config(
+                &RelayConfig {
+                    poll_timeout_secs: 1,
+                    ..config(&upstream, &dir)
+                },
+                &relay_parts(db.clone(), no_notifiers(), queue.clone()),
+            )
+            .unwrap(),
+            updater.clone(),
+        ),
+        propagation::Propagation::Delay(Duration::from_secs(60)),
+    );
+    let _runner = TestRunner::start(queue, &signer);
+    let order = ready_order(db.clone()).await;
+
+    signer
+        .issue(
+            order.id.to_string().as_str(),
+            &csr_der(),
+            &identifiers(),
+            RequestedValidity::default(),
+        )
+        .await
+        .unwrap();
+
+    // The guard hands the retraction to the runtime once the attempt is cut
+    // off, a second after the publish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while updater.deleted.lock().unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the record of a cut-off attempt was never retracted"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let published = updater.published.lock().unwrap()[0].clone();
+    assert_eq!(updater.deleted.lock().unwrap()[0], published);
+    assert_eq!(upstream.challenge_triggered(), 0);
+}
+
+/// A retraction a dropped attempt left running is waited for before the next
+/// attempt publishes. Both carry the same value (same token, same account),
+/// and the delete names the value, so a retraction landing after the next
+/// publish would delete the record the upstream is about to look for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_attempts_retraction_is_waited_for() {
+    let updater = Arc::new(StubUpdater {
+        delete_delay: Some(Duration::from_millis(200)),
+        ..StubUpdater::default()
+    });
+    let retractions = Arc::new(flow::PendingRetractions::default());
+    let mut dropped = flow::PublishedRecords::new(updater.clone(), retractions.clone());
+    dropped.add("_acme-challenge.example.com.", "value", "example.com");
+    drop(dropped);
+    assert!(updater.deleted.lock().unwrap().is_empty());
+
+    retractions.settled().await;
+    assert_eq!(
+        *updater.deleted.lock().unwrap(),
+        vec![(
+            "_acme-challenge.example.com.".to_string(),
+            "value".to_string()
+        )]
+    );
+    // Waited for once: the next attempt does not wait again.
+    tokio::time::timeout(Duration::from_millis(50), retractions.settled())
+        .await
+        .unwrap();
+}
+
+/// Dropped where no runtime runs (a backend torn down after its runtime),
+/// the guard can spawn nothing: it neither panics nor registers a
+/// retraction for the next attempt to wait on.
+#[test]
+fn records_dropped_without_a_runtime_neither_panic_nor_register() {
+    let updater = Arc::new(StubUpdater::default());
+    let retractions = Arc::new(flow::PendingRetractions::default());
+    let mut dropped = flow::PublishedRecords::new(updater.clone(), retractions.clone());
+    dropped.add("_acme-challenge.example.com.", "value", "example.com");
+    drop(dropped);
+    assert!(updater.deleted.lock().unwrap().is_empty());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_millis(50), retractions.settled())
+                .await
+                .unwrap();
+        });
 }
 
 /// The regression: an upstream offering a challenge type this server does not

@@ -121,6 +121,9 @@ struct Inner {
     /// name, and under every other strategy. Beside the strategy for the same
     /// reason as `dns01_propagation`.
     dns01_alias: Option<String>,
+    /// Retractions a dropped `dns01` attempt left running; see
+    /// [`flow::PendingRetractions`].
+    dns01_retractions: Arc<flow::PendingRetractions>,
     poll: PollConfig,
     /// The whole `profile name -> dispatcher` map, not merely the profiles this
     /// backend relays for: a cheap clone either way, and it sidesteps keeping a
@@ -269,6 +272,7 @@ impl RelaySigner {
             strategy,
             dns01_propagation,
             dns01_alias,
+            dns01_retractions: Arc::default(),
             poll,
             notifiers: parts.notifiers.clone(),
             audit: Arc::new(
