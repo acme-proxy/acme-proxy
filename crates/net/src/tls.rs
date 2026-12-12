@@ -38,7 +38,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose,
+};
 use time::OffsetDateTime;
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
@@ -304,20 +307,17 @@ pub fn generate_listener_key() -> anyhow::Result<String> {
 /// value the order's account is keyed by and the issued leaf must carry.
 ///
 /// `CertificateParams::new` turns each name into a `dNSName` SAN, and the
-/// subject is emptied: the order's identifiers are the SANs, and the
-/// placeholder a default subject would carry is a name no CA issues for.
+/// subject is empty: the order's identifiers are the SANs (RFC 5280
+/// §4.2.1.6), as in every leaf `local_ca` signs.
 pub fn listener_csr(key_pem: &str, names: &[String]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     use rcgen::PublicKeyData;
     let key = KeyPair::from_pem(key_pem)?;
     let mut params = CertificateParams::new(names.to_vec())?;
-    // Emptied, not left to the default: `new` fills everything it does not name
-    // from `Default`, and rcgen's default subject is the placeholder
-    // `CN=rcgen self signed cert`. A CA collects the `CommonName` among the names
-    // it has to certify, so shipping that placeholder asks to be issued *as* it,
-    // which is a rejection a public CA states rather than retries — and the
-    // `relay` and `custom` backends transmit the CSR as-is. The name is in the
-    // SAN above, where RFC 5280 §4.2.1.6 wants it.
-    params.distinguished_name = rcgen::DistinguishedName::new();
+    // Not left to `new`'s default, rcgen's placeholder `CN=rcgen self signed
+    // cert`: a CA counts the CommonName among the names to certify, so a public
+    // CA behind a `relay` endpoint refuses the order for good (#72). `relay`
+    // and `custom` send the CSR as it is.
+    params.distinguished_name = DistinguishedName::new();
     let csr = params.serialize_request(&key)?;
     Ok((csr.der().to_vec(), key.subject_public_key_info()))
 }
@@ -666,69 +666,38 @@ mod tests {
     }
 
     /// The CSR carries the names and the key the SPKI says, and the SPKI is
-    /// the one a certificate for that key would carry.
+    /// the one a certificate for that key would carry. The names are the SANs
+    /// and nothing else: no subject CommonName, which a CA would count among
+    /// the names to certify (#72: rcgen's placeholder subject).
     #[test]
     fn a_listener_csr_names_its_key_and_its_identifiers() {
+        use x509_parser::extensions::GeneralName;
+        use x509_parser::prelude::*;
+
         let key = generate_listener_key().unwrap();
         let names = vec!["a.example.test".to_string(), "b.example.test".to_string()];
         let (csr, spki) = listener_csr(&key, &names).unwrap();
         assert_eq!(spki, key_spki(&key).unwrap());
-
-        let parsed = rcgen::CertificateSigningRequestParams::from_der(&csr.into()).unwrap();
-        assert_eq!(parsed.params.subject_alt_names.len(), 2);
         assert!(key_spki("not a key").is_err());
-    }
 
-    /// The request carries its names in the SAN and nowhere else.
-    ///
-    /// `CertificateParams::new` builds everything it does not name as
-    /// `Default::default()`, and rcgen's default subject is the literal
-    /// placeholder `CN=rcgen self signed cert`. A CA collects the `CommonName`
-    /// among the names it has to issue for, so carrying that string is asking to
-    /// be certified *as* it: a real order for a real listener answered
-    /// `Cannot issue for "rcgen self signed cert": Domain name contains an
-    /// invalid character`, and a CA stating a reason like that is permanent, so
-    /// the order was retired rather than retried. Nothing downstream would have
-    /// caught it either — the protocol crate's own CN rule reads a name
-    /// containing whitespace as descriptive text rather than an asserted name —
-    /// and the `relay` and `custom` backends transmit the CSR as-is, so the
-    /// request must not carry a subject at all. The local CA does the equivalent
-    /// for every leaf it signs, clearing the subject it copied out of the request
-    /// (see `signer::local_ca`), which is what RFC 5280 §4.2.1.6 wants: names in
-    /// the SAN, subject empty.
-    #[test]
-    fn the_listener_request_asserts_its_names_in_the_subject_alternative_name() {
-        use x509_parser::prelude::*;
-        let key = generate_listener_key().unwrap();
-        let names = vec!["acme.int.example.com".to_string()];
-        let (request, _) = listener_csr(&key, &names).unwrap();
-
-        let (_, parsed) =
-            x509_parser::certification_request::X509CertificationRequest::from_der(&request)
-                .expect("a request this server produced has to parse");
-        let common_names: Vec<String> = parsed
-            .certification_request_info
-            .subject
-            .iter_common_name()
-            .filter_map(|attribute| attribute.as_str().ok().map(str::to_string))
-            .collect();
-        assert!(
-            common_names.is_empty(),
-            "a CSR subject is a claim to names, and this one makes one: {common_names:?}"
-        );
-
-        let parsed = rcgen::CertificateSigningRequestParams::from_der(&request.into())
-            .expect("a request this server produced has to parse");
-        let sans = parsed
-            .params
-            .subject_alt_names
-            .iter()
-            .filter_map(|name| match name {
-                rcgen::SanType::DnsName(name) => Some(name.as_str().to_string()),
+        let (_, parsed) = X509CertificationRequest::from_der(&csr).unwrap();
+        let info = &parsed.certification_request_info;
+        assert_eq!(info.subject.iter().count(), 0, "subject: {}", info.subject);
+        let sans: Vec<String> = parsed
+            .requested_extensions()
+            .into_iter()
+            .flatten()
+            .filter_map(|extension| match extension {
+                ParsedExtension::SubjectAlternativeName(san) => Some(san),
                 _ => None,
             })
-            .collect::<Vec<_>>();
-        assert_eq!(sans, vec!["acme.int.example.com".to_string()]);
+            .flat_map(|san| san.general_names.iter())
+            .filter_map(|name| match name {
+                GeneralName::DNSName(name) => Some((*name).to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sans, names);
     }
 
     /// What the listener serves, read from disk: nothing for a missing file,
