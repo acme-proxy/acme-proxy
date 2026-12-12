@@ -32,6 +32,17 @@ migrated configuration before restarting.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A relayed `dns-01` record is removed when its attempt runs out of time.**
+  The job's per-attempt timeout (`signer.relay.poll_timeout_secs`) cut the
+  attempt off before its cleanup ran, and the next attempt skipped the
+  authorization, so the TXT record stayed at the name for good. An update the
+  nameserver answered with an error is retracted too, since it may have been
+  applied anyway. The next attempt waits for such a retraction to finish before
+  it publishes, so the late retraction cannot delete the record that attempt
+  publishes again.
+
 ## [0.7.0] — 2026-10-25
 
 ### Breaking
