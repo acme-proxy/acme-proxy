@@ -2490,6 +2490,46 @@ async fn orders_list_filters_by_account_and_status() {
     );
 }
 
+/// `?profile=` keeps the orders issued under that ACME profile, and the order
+/// object names it, in the list and on `/api/orders/{id}`.
+#[tokio::test]
+async fn orders_list_filters_by_acme_profile() {
+    use acme_proxy_store::order::Order;
+
+    let (app, database, session) = test_admin_app_logged_in(admin_config()).await;
+    let ids = seed(&database, 2).await;
+    let order = Order::find_by_account(ids[0].parse().unwrap(), &database)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    sqlx::query("UPDATE orders SET profile = 'shortlived' WHERE id = ?")
+        .bind(order.id)
+        .execute(database.raw_pool())
+        .await
+        .unwrap();
+
+    let get = |path: String| {
+        let (app, session) = (&app, &session);
+        async move { json_body(admin_request(app, Method::GET, &path, Some(session), None).await).await }
+    };
+    let hit = get("/api/orders?profile=shortlived".to_string()).await;
+    assert_eq!(hit["total"], 1, "{hit}");
+    assert_eq!(hit["items"][0]["profile"], "shortlived");
+    assert_eq!(
+        get("/api/orders?profile=classic".to_string()).await["total"],
+        0
+    );
+    assert_eq!(
+        get("/api/orders?profile=".to_string()).await["total"],
+        2,
+        "blank is absent"
+    );
+
+    let detail = get(format!("/api/orders/{}", order.id)).await;
+    assert_eq!(detail["order"]["profile"], "shortlived", "{detail}");
+}
+
 /// `?certSerial=` resolves the order whose issued leaf carries that serial —
 /// the abuse-report lookup, cross-checked against `/api/audit?certSerial=`.
 #[tokio::test]
@@ -3086,8 +3126,12 @@ async fn endpoints_reports_the_endpoints_actually_mounted() {
             // there is no `http-01` responder on port 80 in a test.
             challenge_bypass: true,
             eab_enabled: false,
+            signer: acme_proxy_admin::admin::SignerSummary::from_config(&admin_config().signer),
+            listeners: vec![],
         })
     );
+    assert_eq!(endpoints[0]["signer"]["backend"], "local_ca");
+    assert_eq!(endpoints[0]["listeners"], serde_json::json!([]));
 }
 
 /// `filter show`, behind a session — and the live policy rather than a rebuilt

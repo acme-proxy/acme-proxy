@@ -260,6 +260,17 @@ async fn an_account_with_every_nullable_column_unset_round_trips_on_both_backend
             .expect("the account should be readable")
             .expect("and present");
         assert!(reread.listener, "the listener mark reads back");
+        // And compared against a bound `true` in a WHERE clause.
+        let listeners = Account::find_listeners("default", &db)
+            .await
+            .expect("the listener accounts are listable");
+        assert_eq!(
+            listeners
+                .iter()
+                .map(|account| account.id)
+                .collect::<Vec<_>>(),
+            vec![created.id]
+        );
 
         // `accounts` has no nullable integer left unset -- `last_seen_at` is
         // stamped at creation -- so the fourth type comes from an order, whose

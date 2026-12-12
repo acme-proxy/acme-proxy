@@ -113,6 +113,8 @@ pub async fn announce_issuance(
                     cert_serial: serial.to_string(),
                     identifiers: order.identifiers.iter().map(|i| i.value.clone()).collect(),
                     client_ip,
+                    profile: order.profile.clone(),
+                    not_after: order.cert_not_after.map(acme_proxy_core::datetime::rfc3339),
                 },
             ))
             .await;

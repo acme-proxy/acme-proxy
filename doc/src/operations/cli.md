@@ -313,7 +313,7 @@ Read it without installing anything with `acme-proxy man | man -l -`.
 
 | Command | Flags |
 | --- | --- |
-| `order list` | `--endpoint <name>`, `--account-id <id>`, `--status <status>`, `--identifier <name>`, `--identifier-contains <text>`, `--cert-serial <hex>`, `--expiring-in <days>`, `--hide-superseded`, `--limit <n>`, `--offset <n>`, `--json` |
+| `order list` | `--endpoint <name>`, `--account-id <id>`, `--status <status>`, `--identifier <name>`, `--identifier-contains <text>`, `--cert-serial <hex>`, `--profile <name>`, `--expiring-in <days>`, `--hide-superseded`, `--limit <n>`, `--offset <n>`, `--json` |
 | `order show <id>` | `--json` |
 | `order chain <id>` | — |
 | `order delete <id>` | *(prompts)* |
@@ -346,13 +346,17 @@ Read it without installing anything with `acme-proxy man | man -l -`.
   rows that have a successor and leave only the ones to act on. Under `--json`
   the envelope carries two more members, as `GET /api/expiring` does: `hidden`,
   the rows `--hide-superseded` dropped from this page, and `days`, the window
-  asked for.
-- **`--status`, `--account-id`, `--identifier`, `--identifier-contains` and
-  `--cert-serial` are refused with `--expiring-in`**, by name. The expiry
-  listing is issued, unrevoked certificates by definition, has no account
-  predicate and is ordered by expiry, so any of them would silently mean
-  something other than it does elsewhere — the rule `--status` and `audit list
-  --event` already follow.
+  asked for. The time left is in days, or hours or minutes under a day, and
+  is coloured as `/ui/expiring` colours it: relative to the certificate's own
+  lifetime (see the expiry list in [Web admin](webadmin.md)).
+- `--profile <name>` keeps the orders issued under that
+  [ACME profile](../features/acme_profiles.md), matched exactly.
+- **`--status`, `--account-id`, `--identifier`, `--identifier-contains`,
+  `--cert-serial` and `--profile` are refused with `--expiring-in`**, by
+  name. The expiry listing is issued, unrevoked certificates by definition,
+  has no account predicate and is ordered by expiry, so any of them would
+  silently mean something other than it does elsewhere — the rule `--status`
+  and `audit list --event` already follow.
 - `order show` prints one field per line, omitting every field that was not
   recorded rather than rendering it empty — the shape `audit show` and `account
   show` have. It covers the certificate's serial and the leaf's own `notAfter`
@@ -648,16 +652,28 @@ until it is consumed, so a listing would put live ones on a screen.
 | `endpoint list` | `--json` |
 | `endpoint issuer accept <name>` | — |
 
-The ACME endpoints this configuration mounts, name-sorted, each with the two
-facts that decide whether it is safe to expose and then its directory URL —
-last, because it is the only field here with no bounded width, and any column
-after it would be ragged:
+The ACME endpoints this configuration mounts, name-sorted, each with its
+signer backend, the two facts that decide whether it is safe to expose, and
+then its directory URL — last, because it is the only field here with no
+bounded width, and any column after it would be ragged:
 
 ```console
 $ acme-proxy endpoint list
-internal              challenges=bypassed   eab=off  https://ca.example.com/endpoint/internal/directory
-le                    challenges=validated  eab=on   https://ca.example.com/endpoint/le/directory
+internal              signer=local_ca  challenges=bypassed   eab=off  https://ca.example.com/endpoint/internal/directory
+le                    signer=relay     challenges=validated  eab=on   https://ca.example.com/endpoint/le/directory
 ```
+
+`--json` says more about each signer, under `signer`: always the `backend`;
+for a local CA its `leafValidity`, its `profiles` (each a `name`,
+`description` and `leafValidity`) and its `defaultProfile`; for a relay its
+`upstream` directory, `challengeStrategy`, a `forcedProfile`, a
+`leafValidity` it asks for, and for `dns01` the `dnsProvider` and the
+`dnsZone` it writes. A member is absent when its backend has no such
+setting. `listeners` names the listeners (`server`, `admin`) whose own
+certificate the endpoint issues. No credential is ever part of it: no key
+path, token, TSIG or EAB secret, and an upstream URL loses any
+`user:password@` it was written with. A relay's profiles are the upstream's
+and are not listed, because learning them means asking the upstream.
 
 `challenges=bypassed` is painted as a warning, because it is one: an endpoint
 that marks a challenge `valid` without checking anything is an open CA wherever

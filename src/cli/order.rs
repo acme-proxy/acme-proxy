@@ -51,6 +51,9 @@ pub struct OrderListArgs {
     /// matter.
     #[arg(long = "cert-serial")]
     pub cert_serial: Option<String>,
+    /// Only orders issued under this ACME profile, exactly.
+    #[arg(long)]
+    pub profile: Option<String>,
     /// Instead: the certificates lapsing within N days, soonest first,
     /// each annotated with whatever has already replaced it.
     #[arg(long = "expiring-in")]
@@ -293,6 +296,7 @@ async fn run_list(
         identifier,
         identifier_contains,
         cert_serial,
+        profile,
         expiring_in,
         hide_superseded,
         limit,
@@ -316,6 +320,14 @@ async fn run_list(
             identifier_contains.as_deref(),
             cert_serial.as_deref(),
         )?;
+        if profile.is_some() {
+            return Err(CliError::bad_request(
+                "--profile does not apply with --expiring-in: the expiry listing has no \
+                 profile predicate, and answering as though it did would list every \
+                 profile's certificates as one's"
+                    .to_string(),
+            ));
+        }
         return run_expiring(
             days,
             endpoint,
@@ -356,6 +368,7 @@ async fn run_list(
         cert_serial: cert_serial
             .as_deref()
             .map(acme_proxy_core::cert::normalize_serial),
+        profile,
         limit: window.limit,
         offset: window.offset,
     };
@@ -1171,6 +1184,7 @@ mod tests {
                 identifier: None,
                 identifier_contains: None,
                 cert_serial: None,
+                profile: None,
                 expiring_in: None,
                 hide_superseded: false,
                 limit: DEFAULT_LIMIT,
@@ -1185,6 +1199,7 @@ mod tests {
                 identifier: Some("seeded.example.com".to_string()),
                 identifier_contains: None,
                 cert_serial: None,
+                profile: None,
                 expiring_in: None,
                 hide_superseded: false,
                 limit: DEFAULT_LIMIT,
@@ -1198,6 +1213,7 @@ mod tests {
                 identifier: None,
                 identifier_contains: Some("example".to_string()),
                 cert_serial: Some("deadbeef".to_string()),
+                profile: None,
                 expiring_in: None,
                 hide_superseded: false,
                 limit: DEFAULT_LIMIT,
@@ -1245,6 +1261,7 @@ mod tests {
                 identifier: None,
                 identifier_contains: None,
                 cert_serial: None,
+                profile: None,
                 expiring_in: None,
                 hide_superseded: false,
                 limit: DEFAULT_LIMIT,
@@ -1292,6 +1309,7 @@ mod tests {
                     identifier: None,
                     identifier_contains: None,
                     cert_serial: None,
+                    profile: None,
                     expiring_in: None,
                     hide_superseded: false,
                     limit: DEFAULT_LIMIT,
@@ -1307,6 +1325,48 @@ mod tests {
             .await
             .unwrap_or_else(|error| panic!("--status {status} was refused: {error}"));
         }
+    }
+
+    /// `--profile` filters the plain listing and is refused beside
+    /// `--expiring-in`, by name.
+    #[tokio::test]
+    async fn profile_filters_the_listing_and_is_refused_with_expiring_in() {
+        let database = Arc::new(Database::connect_in_memory().await.unwrap());
+        seed_order(&database, "default").await;
+        let run = |profile: &str, expiring_in: Option<u64>| {
+            let database = database.clone();
+            let profile = profile.to_string();
+            async move {
+                let mut reader: &[u8] = &[];
+                run_order_command(
+                    OrderCommand::List(OrderListArgs {
+                        endpoint: None,
+                        account_id: None,
+                        status: None,
+                        identifier: None,
+                        identifier_contains: None,
+                        cert_serial: None,
+                        profile: Some(profile),
+                        expiring_in,
+                        hide_superseded: false,
+                        limit: DEFAULT_LIMIT,
+                        offset: 0,
+                        json: true,
+                    }),
+                    true,
+                    Palette::plain(),
+                    &mut reader,
+                    &Config::default(),
+                    database,
+                )
+                .await
+            }
+        };
+        run("shortlived", None).await.unwrap();
+        let error = run("shortlived", Some(30)).await.unwrap_err();
+        assert!(error.message.contains("--profile"), "{error}");
+        assert!(error.message.contains("--expiring-in"), "{error}");
+        assert_eq!(error.kind(), CliErrorKind::BadRequest);
     }
 
     /// A helper for the expiry arm: `order list` with only the flags under
@@ -1332,6 +1392,7 @@ mod tests {
                 identifier: identifier.map(str::to_string),
                 identifier_contains: identifier_contains.map(str::to_string),
                 cert_serial: cert_serial.map(str::to_string),
+                profile: None,
                 expiring_in,
                 hide_superseded,
                 limit: DEFAULT_LIMIT,
@@ -1421,6 +1482,7 @@ mod tests {
                         identifier: None,
                         identifier_contains: None,
                         cert_serial: None,
+                        profile: None,
                         expiring_in,
                         hide_superseded: false,
                         limit,

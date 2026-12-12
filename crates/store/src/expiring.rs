@@ -49,7 +49,80 @@ pub struct SupersededBy {
 pub struct ExpiringEntry {
     pub order: Order,
     pub days_remaining: i64,
+    /// Seconds from now to `notAfter`, never negative: what a listing shows
+    /// when there is less than a day left, where `days_remaining` says `0`.
+    pub seconds_remaining: i64,
+    /// The leaf's `notAfter - notBefore`, read from the stored chain; `None`
+    /// when the chain does not parse.
+    pub lifetime_seconds: Option<i64>,
     pub superseded_by: Option<SupersededBy>,
+}
+
+impl ExpiringEntry {
+    /// How pressing this certificate is; see [`urgency`].
+    #[must_use]
+    pub fn urgency(&self) -> Urgency {
+        urgency(self.seconds_remaining, self.lifetime_seconds)
+    }
+}
+
+/// How pressing an expiring certificate is, relative to its own lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urgency {
+    /// Not yet in its renewal window.
+    Calm,
+    /// Inside the window ARI suggests renewing in: a client should be at it.
+    Soon,
+    /// Past that window: a client that renews on time would have.
+    Urgent,
+}
+
+impl Urgency {
+    /// `calm`, `soon` or `urgent`: the API member and the CSS class.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Soon => "soon",
+            Self::Urgent => "urgent",
+        }
+    }
+}
+
+/// [`Urgency`] from what is left of a certificate and how long it lives.
+///
+/// The thresholds are the renewal window ARI suggests
+/// (`calculate_suggested_window`: from two thirds to three quarters of the
+/// lifetime), so a six-hour certificate turns `soon` with two hours left and
+/// a ninety-day one with thirty days, rather than a fixed day count that
+/// would make every short-lived certificate permanently red. With no lifetime
+/// known, a week and a month stand in, the page's thresholds before this.
+#[must_use]
+pub fn urgency(seconds_remaining: i64, lifetime_seconds: Option<i64>) -> Urgency {
+    const DAY: i64 = 24 * 60 * 60;
+    let (urgent, soon) = match lifetime_seconds {
+        Some(lifetime) if lifetime > 0 => (lifetime / 4, lifetime / 3),
+        _ => (7 * DAY, 30 * DAY),
+    };
+    if seconds_remaining <= urgent {
+        Urgency::Urgent
+    } else if seconds_remaining <= soon {
+        Urgency::Soon
+    } else {
+        Urgency::Calm
+    }
+}
+
+/// `seconds` as the largest unit that keeps it a whole number of at least
+/// one: `12d`, `5h`, `40m`, `0m`. Floored, like [`days_remaining`].
+#[must_use]
+pub fn short_duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    match seconds {
+        s if s >= 24 * 60 * 60 => format!("{}d", s / (24 * 60 * 60)),
+        s if s >= 60 * 60 => format!("{}h", s / (60 * 60)),
+        s => format!("{}m", s / 60),
+    }
 }
 
 /// The window [`list_expiring`] answers.
@@ -219,8 +292,11 @@ pub async fn annotate_expiring(
             .get(&order.account_id)
             .map_or(&[][..], Vec::as_slice);
         let superseded = superseded_by(&order, candidates, database).await?;
+        let not_after = order.cert_not_after.unwrap_or_default();
         entries.push(ExpiringEntry {
-            days_remaining: days_remaining(order.cert_not_after.unwrap_or_default(), now),
+            days_remaining: days_remaining(not_after, now),
+            seconds_remaining: not_after.saturating_sub(now).max(0),
+            lifetime_seconds: order.certificate.as_deref().and_then(lifetime_seconds),
             superseded_by: superseded,
             order,
         });
@@ -268,6 +344,13 @@ pub async fn list_expiring(
     Ok((kept, total, hidden))
 }
 
+/// The leaf's `notAfter - notBefore`, from a stored chain.
+fn lifetime_seconds(chain: &str) -> Option<i64> {
+    let der = acme_proxy_core::cert::leaf_der_from_chain(chain).ok()?;
+    let (not_before, not_after) = acme_proxy_core::cert::cert_validity(&der).ok()?;
+    Some(not_after.saturating_sub(not_before))
+}
+
 /// The RFC 9773 certID of a stored chain's leaf, for the `replaces` lookup.
 fn ari_cert_id(chain: &str) -> Option<String> {
     acme_proxy_core::cert::leaf_der_from_chain(chain)
@@ -282,6 +365,55 @@ mod tests {
     use acme_proxy_core::identifier::Identifier;
 
     const DAY: i64 = 24 * 60 * 60;
+
+    /// The renewal window, not a fixed day count: six hours turns `soon` at
+    /// two hours left and `urgent` at an hour and a half; ninety days at
+    /// thirty and twenty-two and a half.
+    #[test]
+    fn urgency_follows_the_lifetime() {
+        let hour = 3600;
+        let six_hours = Some(6 * hour);
+        assert_eq!(urgency(3 * hour, six_hours), Urgency::Calm);
+        assert_eq!(urgency(2 * hour, six_hours), Urgency::Soon);
+        assert_eq!(urgency(90 * 60, six_hours), Urgency::Urgent);
+
+        let ninety = Some(90 * DAY);
+        assert_eq!(urgency(31 * DAY, ninety), Urgency::Calm);
+        assert_eq!(urgency(30 * DAY, ninety), Urgency::Soon);
+        assert_eq!(urgency(22 * DAY, ninety), Urgency::Urgent);
+
+        // Unknown lifetime: a week and a month.
+        assert_eq!(urgency(31 * DAY, None), Urgency::Calm);
+        assert_eq!(urgency(8 * DAY, None), Urgency::Soon);
+        assert_eq!(urgency(7 * DAY, Some(0)), Urgency::Urgent);
+        assert_eq!(Urgency::Urgent.as_str(), "urgent");
+    }
+
+    #[test]
+    fn short_duration_picks_the_largest_whole_unit() {
+        assert_eq!(short_duration(12 * DAY + 5), "12d");
+        assert_eq!(short_duration(DAY), "1d");
+        assert_eq!(short_duration(DAY - 1), "23h");
+        assert_eq!(short_duration(3600), "1h");
+        assert_eq!(short_duration(3599), "59m");
+        assert_eq!(short_duration(30), "0m");
+        assert_eq!(short_duration(-5), "0m");
+    }
+
+    /// The lifetime comes from the stored leaf, so a listing knows what
+    /// "soon" means for each certificate.
+    #[tokio::test]
+    async fn an_annotated_entry_carries_its_lifetime() {
+        let db = db().await;
+        let order = issued(&db, account_id(&db).await, &["life.example"], 10).await;
+        let entries = annotate_expiring(vec![order], &db).await.unwrap();
+        let entry = &entries[0];
+        assert!(
+            entry.lifetime_seconds.is_some_and(|life| life > 0),
+            "{entry:?}"
+        );
+        assert!(entry.seconds_remaining > 9 * DAY, "{entry:?}");
+    }
 
     async fn db() -> Arc<Database> {
         Arc::new(Database::connect_for_test().await.unwrap())

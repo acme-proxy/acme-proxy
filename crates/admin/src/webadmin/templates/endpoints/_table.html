@@ -6,6 +6,8 @@
       <tr>
         <th>Name</th>
         <th>Directory</th>
+        <th>Signer</th>
+        <th>ACME profiles</th>
         <th>Challenges</th>
         <th>EAB</th>
         <th>Policy</th>
@@ -15,7 +17,35 @@
       {% for endpoint in endpoints %}
         <tr>
           <td><code>{{ endpoint.name }}</code></td>
-          <td class="wrap-anywhere"><code>{{ endpoint.directory }}</code></td>
+          {#- Breakable only after a `/`, so a narrow column wraps the URL at its
+              path segments rather than mid-word. -#}
+          <td><code>{% for part in endpoint.directory | split("/") %}{{ part }}{% if not loop.last %}/<wbr>{% endif %}{% endfor %}</code></td>
+          {%- set signer = endpoint.signer %}
+          <td class="wrap-anywhere">
+            <code>{{ signer.backend }}</code>
+            {%- if signer.leafValidity %} · leaves {{ signer.leafValidity }}{% endif %}
+            {%- if signer.upstream %}<br><span class="muted">to</span> <code>{{ signer.upstream }}</code>{% endif %}
+            {%- if signer.challengeStrategy %}<br><span class="muted">proves with</span> <code>{{ signer.challengeStrategy }}</code>
+              {%- if signer.dnsProvider %} via <code>{{ signer.dnsProvider }}</code>{% endif %}
+              {%- if signer.dnsZone %} in <code>{{ signer.dnsZone }}</code>{% endif %}
+            {%- endif %}
+            {%- for listener in endpoint.listeners %}<br><span class="badge">issues the {{ listener }} listener's certificate</span>{% endfor %}
+          </td>
+          <td>
+            {%- if signer.forcedProfile %}
+              <code>{{ signer.forcedProfile }}</code> <span class="muted">(forced)</span>
+            {%- elif signer.backend == "relay" %}
+              <span class="muted">the upstream's</span>
+            {%- elif signer.profiles %}
+              {%- for profile in signer.profiles %}
+                <code>{{ profile.name }}</code> {{ profile.leafValidity }}
+                {%- if profile.name == signer.defaultProfile %} <span class="muted">(default)</span>{% endif %}
+                {%- if not loop.last %}<br>{% endif %}
+              {%- endfor %}
+            {%- else %}
+              <span class="muted">none</span>
+            {%- endif %}
+          </td>
           <td>
             {% if endpoint.challengeBypass %}
               <span class="badge invalid">bypassed</span>
@@ -35,7 +65,7 @@
           </td>
         </tr>
       {% else %}
-        <tr><td class="empty" colspan="5">No endpoint is mounted.</td></tr>
+        <tr><td class="empty" colspan="7">No endpoint is mounted.</td></tr>
       {% endfor %}
     </tbody>
   </table>

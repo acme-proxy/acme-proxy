@@ -85,7 +85,7 @@ pub async fn run_endpoint_command(
 
             let endpoints: Vec<EndpointSummary> = resolved
                 .iter()
-                .map(|endpoint| EndpointSummary::configured(&config.server.base_url, endpoint))
+                .map(|endpoint| EndpointSummary::configured(config, endpoint))
                 .collect();
 
             // Not `print_page`, and the one listing that is not paged: endpoints
@@ -262,7 +262,7 @@ mod tests {
         let resolved = config.resolve_endpoints().unwrap();
         let summaries: Vec<EndpointSummary> = resolved
             .iter()
-            .map(|endpoint| EndpointSummary::configured(&config.server.base_url, endpoint))
+            .map(|endpoint| EndpointSummary::configured(&config, endpoint))
             .collect();
 
         let names: Vec<&str> = summaries.iter().map(|p| p.name.as_str()).collect();

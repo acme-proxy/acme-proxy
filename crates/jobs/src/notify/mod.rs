@@ -201,7 +201,12 @@ pub struct AccountDeactivatedData {
 ///
 /// `cert_serial` is the hex serial, the same value `POST /revokeCert` and the
 /// audit trail identify a certificate by. `identifiers` are the names the
-/// certificate covers.
+/// certificate covers. `profile` is the ACME profile the order was issued
+/// under, and `not_after` the leaf's expiry (RFC 3339): with short-lived
+/// profiles, what a recipient most needs to know is how long it lasts.
+///
+/// Both default when absent, so a notification queued before they existed
+/// still delivers.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CertificateIssuedData {
     pub endpoint: String,
@@ -210,6 +215,10 @@ pub struct CertificateIssuedData {
     pub cert_serial: String,
     pub identifiers: Vec<String>,
     pub client_ip: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub not_after: Option<String>,
 }
 
 /// Payload of [`NotifyEvent::CertificateRevoked`]: a certificate was withdrawn.
@@ -1361,6 +1370,8 @@ pub(crate) mod tests {
                 cert_serial: "0a0b".to_string(),
                 identifiers: vec!["a.example.com".to_string(), "b.example.com".to_string()],
                 client_ip: Some("203.0.113.5".to_string()),
+                profile: None,
+                not_after: None,
             }),
             NotifyEvent::CertificateRevoked(CertificateRevokedData {
                 endpoint: "p".to_string(),
@@ -2441,6 +2452,8 @@ pub(crate) mod tests {
             cert_serial: "0a0b".to_string(),
             identifiers: vec!["a.example.com".to_string()],
             client_ip: Some("203.0.113.5".to_string()),
+            profile: Some("shortlived".to_string()),
+            not_after: None,
         });
 
         assert_eq!(
@@ -2453,6 +2466,8 @@ pub(crate) mod tests {
                 "cert_serial": "0a0b",
                 "identifiers": ["a.example.com"],
                 "client_ip": "203.0.113.5",
+                "profile": "shortlived",
+                "not_after": null,
             })
         );
     }
@@ -2585,6 +2600,8 @@ pub(crate) mod tests {
             cert_serial: "AA:BB".to_string(),
             identifiers: vec!["example.com".to_string()],
             client_ip: Some("203.0.113.1".to_string()),
+            profile: None,
+            not_after: None,
         });
 
         let subject = render(&env, "email/certificate_issued.subject.j2", &event).unwrap();

@@ -1,3 +1,4 @@
+{% from "partials/_empty.html" import empty_row %}
 {#- The swap target of the orders list, and also what the account detail page
     shows for one account's orders. -#}
 <div id="orders-table">
@@ -8,6 +9,7 @@
           <th>Order</th>
           <th>Endpoint</th>
           <th>Status</th>
+          <th>ACME profile</th>
           <th>Identifiers</th>
           <th>Created</th>
           <th>Expires</th>
@@ -29,6 +31,13 @@
                   and this second badge is the only thing that says otherwise. -#}
               {% if order.revokedAt %}<span class="badge revoked">revoked</span>{% endif %}
             </td>
+            <td>
+              {%- if order.profile -%}
+                <a href="/ui/orders?profile={{ order.profile }}"><code>{{ order.profile }}</code></a>
+              {%- else -%}
+                <span class="muted">—</span>
+              {%- endif -%}
+            </td>
             <td class="wrap-anywhere">
               {%- for identifier in order.identifiers -%}
                 {% if not loop.first %}, {% endif %}{{ identifier.value }}
@@ -45,7 +54,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td class="empty" colspan="7">No order matches.</td></tr>
+          {{ empty_row(8, "No order matches.", filters, nav) }}
         {% endfor %}
       </tbody>
     </table>

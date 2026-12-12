@@ -142,6 +142,8 @@ pub struct OrderQuery {
     /// An order matches when its issued leaf's serial (hex, no separators)
     /// equals this exactly — the value `audit list --cert-serial` filters on.
     pub cert_serial: Option<String>,
+    /// An order matches when it was issued under this ACME profile, exactly.
+    pub profile: Option<String>,
     /// Rows per page. The caller clamps this (`admin.page_size_max`); this
     /// layer takes what it is given.
     pub limit: i64,
@@ -166,6 +168,7 @@ impl OrderQuery {
             &[
                 ("endpoint = ", self.endpoint.as_deref()),
                 ("status = ", self.status.map(OrderStatus::as_str)),
+                ("profile = ", self.profile.as_deref()),
             ],
         );
 
@@ -588,6 +591,7 @@ impl Order {
                identifier = ?query.identifier,
                identifier_contains = ?query.identifier_contains,
                cert_serial = ?query.cert_serial,
+               profile = ?query.profile,
                limit = query.limit,
                offset = query.offset);
 
@@ -2262,6 +2266,36 @@ mod tests {
 
     /// `cert_serial` resolves the order whose issued leaf carries that serial —
     /// the abuse-report lookup, with no admin caller until now.
+    /// `profile` matches the ACME profile exactly, and an order issued under
+    /// none never matches a named one.
+    #[tokio::test]
+    async fn search_filters_by_acme_profile() {
+        let db = Arc::new(Database::connect_for_test().await.unwrap());
+        let short = finalized_order(db.clone(), "0a01").await;
+        let _plain = finalized_order(db.clone(), "0a02").await;
+        crate::sql::query("UPDATE orders SET profile = ? WHERE id = ?;")
+            .bind("shortlived")
+            .bind(short.id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let query = OrderQuery {
+            profile: Some("shortlived".to_string()),
+            ..window(50, 0)
+        };
+        let (rows, total) = Order::search(&query, &db).await.unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].id, short.id);
+        assert_eq!(rows[0].profile.as_deref(), Some("shortlived"));
+
+        let query = OrderQuery {
+            profile: Some("short".to_string()),
+            ..window(50, 0)
+        };
+        assert_eq!(Order::search(&query, &db).await.unwrap().1, 0, "exact");
+    }
+
     #[tokio::test]
     async fn search_filters_by_cert_serial() {
         let db = Arc::new(Database::connect_for_test().await.unwrap());

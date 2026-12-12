@@ -144,6 +144,37 @@ migrated configuration before restarting.
 
 ### Added
 
+- **An endpoint's listing says what signs for it.** `/ui/endpoints`,
+  `GET /api/endpoints` and `acme-proxy endpoint list --json` gain a `signer`
+  object (the backend; a local CA's leaf lifetime, ACME profiles and default;
+  a relay's upstream, challenge strategy, forced profile, DNS provider and
+  zone) and `listeners`, the listeners whose certificate the endpoint issues.
+  Read from the configuration, never from an upstream, and never a
+  credential. `endpoint list` prints `signer=<backend>` on each line.
+- **Expiry urgency follows each certificate's lifetime.** `/ui/expiring` and
+  `order list --expiring-in` colour a row amber inside ARI's renewal window
+  (the last third of its lifetime) and red past it (the last quarter), instead
+  of at a fixed week and month, and show hours or minutes under a day.
+  `/api/expiring` rows gain `urgency`, `remaining`, `secondsRemaining` and
+  `lifetimeSeconds`.
+- **The overview's expiry tile counts only what nothing has replaced**, and
+  opens the list with replaced certificates hidden.
+- **Orders filter by ACME profile.** `/ui/orders` has an ACME profile column
+  (each a link that filters on it) and field, `GET /api/orders` takes
+  `profile=`, and `order list` takes `--profile` (refused with
+  `--expiring-in`, by name).
+- **The overview lists the listener certificates** a `[server.tls.acme]` or
+  `[admin.tls.acme]` section manages: names, the serial served, its expiry,
+  when renewal starts and the last failed order, read from the database so any
+  role's panel shows it.
+- **Web admin accessibility and filters.** The pager is a labelled `nav`
+  landmark whose count is announced; the one-time secrets (EAB HMAC key, TOTP
+  setup key, recovery codes) are labelled and focusable, and their warnings
+  are announced when swapped in. Text filters apply 400 ms after typing stops.
+  An empty filtered list names the filters in force and offers "Clear filters".
+- **`certificate_issued` names its ACME profile and expiry**: `profile` and
+  `not_after` (RFC 3339) in every notification's payload and template, shown
+  in the default mail and webhook text when set.
 - **The account a listener renews its own TLS certificate through is labelled**
   as this server's: `(listener)` in `acme-proxy account list` and a line in
   `account show`, a badge in the web admin's listing and card, and

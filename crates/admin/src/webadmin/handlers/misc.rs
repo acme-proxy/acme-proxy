@@ -103,7 +103,7 @@ pub(crate) fn endpoint_rows(state: &AdminState) -> Vec<Value> {
     names
         .into_iter()
         .filter_map(|name| state.endpoints.get(name))
-        .map(|endpoint| endpoint_row(endpoint))
+        .map(|endpoint| endpoint_row(endpoint, &state.config))
         .collect()
 }
 
@@ -118,6 +118,9 @@ pub(crate) fn endpoint_rows(state: &AdminState) -> Vec<Value> {
 /// `acme-proxy endpoint list` renders too. The two reach it from opposite
 /// directions -- a mounted endpoint here, a resolved configuration there -- and
 /// [`admin::EndpointSummary`] is where that difference is written down.
-pub(crate) fn endpoint_row(endpoint: &acme_proxy_protocol::endpoint::Endpoint) -> Value {
-    admin::render_endpoint_json(&admin::EndpointSummary::mounted(endpoint))
+pub(crate) fn endpoint_row(
+    endpoint: &acme_proxy_protocol::endpoint::Endpoint,
+    config: &acme_proxy_core::config::Config,
+) -> Value {
+    admin::render_endpoint_json(&admin::EndpointSummary::mounted(endpoint, config))
 }

@@ -1,3 +1,4 @@
+{% from "partials/_empty.html" import empty_row %}
 {#- The swap target of the audit list. Read-only: there is no control in this
     table, because nothing in the panel may alter the trail. -#}
 <div id="audit-table">
@@ -42,7 +43,7 @@
             </td>
           </tr>
         {% else %}
-          <tr><td class="empty" colspan="7">No audit row matches.</td></tr>
+          {{ empty_row(7, "No audit row matches.", filters, nav) }}
         {% endfor %}
       </tbody>
     </table>

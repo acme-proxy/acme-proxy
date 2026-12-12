@@ -31,9 +31,14 @@ pub struct CleanupForm {
     pub ttl_seconds: String,
 }
 
-/// How far ahead the overview's "expiring" tile looks. The expiry page's own
-/// "urgent" badge threshold, so the tile and the red rows it opens agree.
+/// How far ahead the overview's "expiring" tile looks.
 const ATTENTION_EXPIRY_DAYS: u64 = 7;
+
+/// How many of the soonest-expiring certificates the tile examines.
+/// Supersession is a per-row lookup, so the tile cannot count a whole window
+/// of short-lived certificates (thousands a week) on every overview load; the
+/// soonest are the ones that matter, and past this the tile says `N+`.
+const ATTENTION_EXPIRY_SCAN: i64 = 200;
 
 /// `GET /ui/` — the overview.
 ///
@@ -70,20 +75,23 @@ pub async fn get_index(
         &state.database,
     )
     .await?;
-    // The whole window, replaced certificates included, so the number agrees
-    // with the list the tile opens rather than with a filter it does not set.
-    let (_, expiring_soon, _) = acme_proxy_store::expiring::list_expiring(
+    // Only what nothing has replaced: a renewed certificate needs nobody, and
+    // with short-lived certificates nearly every one is expiring and renewed.
+    // The tile opens the list with the same filter, so the two agree.
+    let (unreplaced, scanned_window, _) = acme_proxy_store::expiring::list_expiring(
         &acme_proxy_store::expiring::ExpiringQuery {
             endpoint: None,
             account: None,
             before: acme_proxy_store::expiring::expiring_horizon(ATTENTION_EXPIRY_DAYS),
-            include_superseded: true,
-            limit: 1,
+            include_superseded: false,
+            limit: ATTENTION_EXPIRY_SCAN,
             offset: 0,
         },
         state.database.clone(),
     )
     .await?;
+    let expiring_soon = unreplaced.len();
+    let expiring_capped = scanned_window > ATTENTION_EXPIRY_SCAN;
     let (_, refusals) = AuditEntry::search(
         &AuditQuery {
             outcome: Some("failure".to_string()),
@@ -109,12 +117,19 @@ pub async fn get_index(
             "nonces": nonces,
             "failedJobs": failed_jobs,
             "expiringSoon": expiring_soon,
+            "expiringCapped": expiring_capped,
             "expiryDays": ATTENTION_EXPIRY_DAYS,
             "refusals": refusals,
         }),
     );
     context.insert("any_bypass".to_string(), Value::Bool(any_bypass));
     context.insert("endpoints".to_string(), Value::Array(endpoints));
+    let listeners = crate::admin::listeners::listener_certificates(&state.config, &state.database)
+        .await?
+        .iter()
+        .map(crate::admin::listeners::render_listener_certificate_json)
+        .collect();
+    context.insert("listeners".to_string(), Value::Array(listeners));
 
     // The overview is a whole page or nothing: there is no fragment of it worth
     // swapping on its own.

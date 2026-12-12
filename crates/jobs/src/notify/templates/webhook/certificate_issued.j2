@@ -1,1 +1,1 @@
-Certificate issued on {{ endpoint }} for {{ identifiers | join(", ") }} (serial {{ cert_serial }}, order {{ order_id }})
+Certificate issued on {{ endpoint }} for {{ identifiers | join(", ") }} (serial {{ cert_serial }}, order {{ order_id }}{% if profile %}, ACME profile {{ profile }}{% endif %}{% if not_after %}, expires {{ not_after }}{% endif %})

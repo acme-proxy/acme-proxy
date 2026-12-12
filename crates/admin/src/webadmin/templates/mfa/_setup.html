@@ -20,11 +20,11 @@
   <img class="qr" src="{{ qr }}" alt="Scan this with your authenticator app">
 {% endif %}
 
-<p class="muted small tight">Setup key (base32):</p>
-<pre class="secret">{{ enrolment.secret }}</pre>
+<p class="muted small tight" id="totp-secret-label">Setup key (base32):</p>
+<pre class="secret" tabindex="0" aria-labelledby="totp-secret-label">{{ enrolment.secret }}</pre>
 
-<p class="muted small tight">Or open this on the device holding your authenticator:</p>
-<pre class="secret wrap-anywhere">{{ enrolment.uri }}</pre>
+<p class="muted small tight" id="totp-uri-label">Or open this on the device holding your authenticator:</p>
+<pre class="secret wrap-anywhere" tabindex="0" aria-labelledby="totp-uri-label">{{ enrolment.uri }}</pre>
 
 <p class="muted small">
   {{ enrolment.digits }} digits, every {{ enrolment.period }} seconds,

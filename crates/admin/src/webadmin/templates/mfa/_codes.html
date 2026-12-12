@@ -11,13 +11,13 @@
   `account/_codes.html` (the account page's htmx swap), so it carries no root
   `id` of its own: the account fragment supplies one.
 -#}
-<div class="flash warn">
+<div class="flash warn" role="alert">
   <strong>Store these recovery codes now.</strong> They are shown this once and
   never again. Each works exactly once, and any one of them signs you in if you
   lose your authenticator.
 </div>
 <div class="panel">
-  <pre class="secret">{% for code in recovery_codes %}{{ code }}
+  <pre class="secret" tabindex="0" aria-label="Recovery codes">{% for code in recovery_codes %}{{ code }}
 {% endfor %}</pre>
   <p class="muted small">
     Out of codes and out of authenticator? An administrator can clear the factor

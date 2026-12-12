@@ -18,9 +18,9 @@
       <div class="value">{{ stats.failedJobs }}</div>
       <div class="label">Failed jobs</div>
     </a>
-    <a class="stat{% if stats.expiringSoon > 0 %} warn{% endif %}" href="/ui/expiring?days={{ stats.expiryDays }}">
-      <div class="value">{{ stats.expiringSoon }}</div>
-      <div class="label">Certificates expiring within {{ stats.expiryDays }} days</div>
+    <a class="stat{% if stats.expiringSoon > 0 %} warn{% endif %}" href="/ui/expiring?days={{ stats.expiryDays }}&amp;superseded=hide">
+      <div class="value">{{ stats.expiringSoon }}{% if stats.expiringCapped %}+{% endif %}</div>
+      <div class="label">Certificates expiring within {{ stats.expiryDays }} days, not yet replaced</div>
     </a>
     {#- The count is the last day; the list it opens is every refusal, newest
         first, which puts that day at the top. -#}
@@ -49,6 +49,44 @@
       <div class="label">Live nonces</div>
     </a>
   </div>
+
+  {#- Only when a listener's certificate comes from an endpoint
+      ([server.tls.acme], [admin.tls.acme]); read from its orders, since the
+      process renewing it may be another one. -#}
+  {% if listeners %}
+    <h2>Listener certificates</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Listener</th>
+          <th>Endpoint</th>
+          <th>Names</th>
+          <th>Serial</th>
+          <th>Expires</th>
+          <th>Renews from</th>
+          <th>Last error</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in listeners %}
+          <tr>
+            <td><code>{{ l.listener }}</code></td>
+            <td><code>{{ l.endpoint }}</code></td>
+            <td>{% for name in l.identifiers %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+            <td>{% if l.orderId %}<a href="/ui/orders/{{ l.orderId }}"><code>{{ l.certSerial }}</code></a>{% else %}<span class="muted">none issued yet</span>{% endif %}</td>
+            <td>{{ l.notAfter | default("—") }}</td>
+            <td>{{ l.renewsAt | default("—") }}</td>
+            <td>
+              {%- if l.problem %}<span class="badge urgent">{{ l.problem }}</span>
+              {%- elif l.lastError %}<a href="/ui/orders/{{ l.latestOrderId }}"><span class="badge urgent">{{ l.lastError }}</span></a>
+              {%- elif l.latestOrderId %}<a href="/ui/orders/{{ l.latestOrderId }}">renewal {{ l.latestStatus }}</a>
+              {%- else %}—{% endif -%}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
 
   <h2>Endpoints</h2>
   {% include "endpoints/_table.html" %}

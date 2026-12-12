@@ -1,3 +1,4 @@
+{% from "partials/_empty.html" import empty_row %}
 {#- The swap target of the accounts list: the table and its pager, so a filter
     change or a page step replaces exactly this and nothing else. -#}
 <div id="accounts-table">
@@ -44,7 +45,7 @@
             <td class="small"><time datetime="{{ account.createdAt }}">{{ account.createdAt }}</time><br><span class="muted">{{ account.createdAt | ago }}</span></td>
           </tr>
         {% else %}
-          <tr><td class="empty" colspan="6">No account matches.</td></tr>
+          {{ empty_row(6, "No account matches.", filters, nav) }}
         {% endfor %}
       </tbody>
     </table>

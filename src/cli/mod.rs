@@ -752,6 +752,7 @@ mod tests {
                     identifier: None,
                     identifier_contains: None,
                     cert_serial: None,
+                    profile: None,
                     expiring_in: None,
                     hide_superseded: false,
                     limit: window::DEFAULT_LIMIT,
@@ -782,6 +783,7 @@ mod tests {
                     identifier: None,
                     identifier_contains: None,
                     cert_serial: None,
+                    profile: None,
                     limit: window::DEFAULT_LIMIT,
                     offset: 0,
                     json: false
@@ -1264,6 +1266,7 @@ mod tests {
                     identifier: None,
                     identifier_contains: None,
                     cert_serial: None,
+                    profile: None,
                     expiring_in: None,
                     hide_superseded: false,
                     limit: window::DEFAULT_LIMIT,

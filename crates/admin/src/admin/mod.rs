@@ -28,6 +28,7 @@
 //! assert a confirmation that never happened.
 
 pub mod changes;
+pub mod listeners;
 pub mod mfa;
 pub mod ops;
 pub mod password;

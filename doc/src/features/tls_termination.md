@@ -125,11 +125,15 @@ To renew, it generates a new P-256 key and writes it to `<key_path>.next`
 (`0600`). It then places an order at the endpoint. That order is an ordinary
 order: the worker signs it through the endpoint's signer, and it shows up in
 `acme-proxy order list`, the audit trail and the expiry digest. It can be
-revoked like any other. Once the order is valid, the chain replaces
-`cert_path`, the new key replaces `key_path`, and the next connection is served
-the new certificate on the same socket. A process stopped between those two
-writes finishes the second one when it next starts, logged as
-`tls_key_recovered`.
+revoked like any other, and the web admin's overview lists each managed
+listener with the serial it is served, the expiry, when renewal starts and the
+last failed order. It reads them from the database, so it is right whatever
+process renews; a failure that never got as far as an order is only in that
+process's log, as `tls_cert_renewal_failed`. Once the order is valid, the
+chain replaces `cert_path`, the new key replaces `key_path`, and the next
+connection is served the new certificate on the same socket. A process
+stopped between those two writes finishes the second one when it next starts,
+logged as `tls_key_recovered`.
 
 On a first start with no files, the listener starts on a self-signed
 certificate, which is replaced as soon as the worker has signed.

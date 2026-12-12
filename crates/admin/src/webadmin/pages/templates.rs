@@ -57,6 +57,7 @@ static EMBEDDED_TEMPLATES: LazyLock<HashMap<&'static str, &'static str>> = LazyL
         embed!("account/_codes.html"),
         embed!("account/_password.html"),
         embed!("account/_contact.html"),
+        embed!("partials/_empty.html"),
         embed!("partials/_filter_meta.html"),
         embed!("account/_password_card.html"),
         embed!("account/_sessions.html"),

@@ -32,7 +32,7 @@ pub struct RevokeForm {
     pub reason: String,
 }
 
-/// `GET /ui/orders?endpoint=&accountId=&status=&identifier=&identifierContains=&certSerial=&limit=&offset=`
+/// `GET /ui/orders?endpoint=&accountId=&status=&identifier=&identifierContains=&certSerial=&profile=&limit=&offset=`
 pub async fn list_orders(
     State(state): State<AdminState>,
     Query(params): Query<OrderListParams>,
@@ -45,7 +45,8 @@ pub async fn list_orders(
         .with("accountId", params.account_id.as_deref())
         .with("identifier", params.identifier.as_deref())
         .with("identifierContains", params.identifier_contains.as_deref())
-        .with("certSerial", params.cert_serial.as_deref());
+        .with("certSerial", params.cert_serial.as_deref())
+        .with("profile", params.profile.as_deref());
     // The API's own query, refusals and codes included, rendered as a page
     // rather than as JSON.
     let query = crate::webadmin::handlers::orders::order_query(params, page)?;
