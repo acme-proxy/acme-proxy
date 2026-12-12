@@ -149,7 +149,10 @@ A few rules hold:
   listener's key, and each renewal rolls that account onto the new key.
   Deactivating that account is final, so the listener drops the key it was
   certifying and starts over with a new key and a new account, which is
-  logged as `tls_cert_renewal_failed`.
+  logged as `tls_cert_renewal_failed`. The account is marked as the
+  listener's: `account list`, the web admin and `/api/accounts` (`"listener":
+  true`) label it, and `account deactivate` and the web admin's button ask
+  before deactivating it.
 - **A refused order is retried** one `check_interval` after it was placed, and
   each refusal is logged once.
 - **With several instances**, each one gets its own certificate (see

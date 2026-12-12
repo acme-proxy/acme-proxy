@@ -246,7 +246,20 @@ async fn an_account_with_every_nullable_column_unset_round_trips_on_both_backend
         assert_eq!(read.pubkey, vec![7u8, 8, 9], "a blob survives as bytes");
         assert_eq!(read.eab_kid, None, "an unset uuid reads back as absent");
         assert_eq!(read.terms_of_service_agreed, None, "and an unset boolean");
+        assert!(!read.listener, "a defaulted boolean reads back false");
         assert_eq!(read.created_ip, None, "and an unset text column");
+        // And a bound `true` is accepted against the boolean column: an
+        // integer literal would be refused by PostgreSQL.
+        let mut marked = read;
+        marked
+            .mark_listener(&db)
+            .await
+            .expect("the mark is storable");
+        let reread = Account::find_by_id("default", &created.id.to_string(), &db)
+            .await
+            .expect("the account should be readable")
+            .expect("and present");
+        assert!(reread.listener, "the listener mark reads back");
 
         // `accounts` has no nullable integer left unset -- `last_seen_at` is
         // stamped at creation -- so the fourth type comes from an order, whose

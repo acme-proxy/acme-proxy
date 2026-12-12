@@ -135,6 +135,13 @@ migrated configuration before restarting.
 
 ### Added
 
+- **The account a listener renews its own TLS certificate through is labelled**
+  as this server's: `(listener)` in `acme-proxy account list` and a line in
+  `account show`, a badge in the web admin's listing and card, and
+  `"listener": true` in `/api/accounts`. Deactivating it asks first, on the
+  CLI (unless `--yes`) and in the web admin. A new `accounts.listener` column
+  carries the mark, set by the listener on its next pass, so an account it
+  registered earlier is marked too.
 - **DNS providers for the relay's `dns01` strategy**, after certbot's DNS
   plugins (#53). `signer.relay.dns01.provider` now takes, beside `rfc2136`:
   `cloudflare`, `route53`, `google` (Cloud DNS), `digitalocean`, `linode`,

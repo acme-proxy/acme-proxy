@@ -20,7 +20,9 @@
             <td><code>{{ account.endpoint }}</code></td>
             <td><span class="badge {{ account.status }}">{{ account.status }}</span></td>
             <td class="wrap-anywhere">
-              {%- if account.contact -%}
+              {%- if account.listener -%}
+                <span class="badge" title="This server's own account, renewing a listener's TLS certificate">listener</span>
+              {%- elif account.contact -%}
                 {{ account.contact | join(", ") }}
               {%- else -%}
                 <span class="muted">—</span>

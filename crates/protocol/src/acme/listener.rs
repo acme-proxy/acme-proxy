@@ -68,24 +68,29 @@ pub async fn listener_account(
     pubkey: &[u8],
     previous: Option<&[u8]>,
 ) -> Result<Account, sqlx::Error> {
-    if let Some(account) = Account::find_by_pubkey(endpoint, pubkey, database).await? {
-        return Ok(account);
-    }
-    if let Some(previous) = previous
-        && let Some(mut account) = Account::find_by_pubkey(endpoint, previous, database).await?
-        && !account.is_deactivated()
-    {
-        account.update_pubkey(pubkey, database).await?;
-        return Ok(account);
-    }
-    let (account, _) = Account::find_or_create(
-        endpoint,
-        pubkey,
-        Vec::new(),
-        &ClientContext::default(),
-        database,
-    )
-    .await?;
+    let mut account =
+        if let Some(account) = Account::find_by_pubkey(endpoint, pubkey, database).await? {
+            account
+        } else if let Some(previous) = previous
+            && let Some(mut account) = Account::find_by_pubkey(endpoint, previous, database).await?
+            && !account.is_deactivated()
+        {
+            account.update_pubkey(pubkey, database).await?;
+            account
+        } else {
+            Account::find_or_create(
+                endpoint,
+                pubkey,
+                Vec::new(),
+                &ClientContext::default(),
+                database,
+            )
+            .await?
+            .0
+        };
+    // On every path, so an account registered before the mark existed is
+    // marked on the listener's next pass; a no-op once it is set.
+    account.mark_listener(database).await?;
     Ok(account)
 }
 
@@ -201,6 +206,56 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(fresh.id, created.id);
+
+        // Every path marks the account as the listener's, in the row too.
+        for account in [&created, &again, &rolled, &fresh] {
+            assert!(account.listener, "{}", account.id);
+            let stored = Account::find_by_id("default", &account.id.to_string(), &database)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(stored.listener, "{}", account.id);
+        }
+    }
+
+    /// An account registered before the mark existed (or by any path that did
+    /// not set it) is marked on the listener's next pass; a client's account is
+    /// never touched.
+    #[tokio::test]
+    async fn an_unmarked_listener_account_is_marked_on_the_next_pass() {
+        let database = Database::connect_for_test().await.unwrap();
+        let key = spki();
+        let (unmarked, _) = Account::find_or_create(
+            "default",
+            &key,
+            Vec::new(),
+            &ClientContext::default(),
+            &database,
+        )
+        .await
+        .unwrap();
+        assert!(!unmarked.listener);
+        let client = spki();
+        Account::find_or_create(
+            "default",
+            &client,
+            Vec::new(),
+            &ClientContext::default(),
+            &database,
+        )
+        .await
+        .unwrap();
+
+        let marked = listener_account(&database, "default", &key, None)
+            .await
+            .unwrap();
+        assert_eq!(marked.id, unmarked.id);
+        assert!(marked.listener);
+        let untouched = Account::find_by_pubkey("default", &client, &database)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!untouched.listener, "a client's account is never marked");
     }
 
     /// The order lands `processing` with valid authorizations and exactly one

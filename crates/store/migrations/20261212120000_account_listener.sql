@@ -1,0 +1,13 @@
+-- Marks the account acme-proxy registers at one of its own endpoints to keep
+-- a listener's TLS certificate (`server.tls.acme` / `admin.tls.acme`), so the
+-- account listing, the web admin and the CLI can tell it from a client's, and
+-- deactivating it asks first.
+--
+-- Set by the listener itself, on the account it finds, rolls or creates, so
+-- an account registered before this column existed is marked on the
+-- listener's next pass. A client account is never marked: only the listener
+-- path writes it.
+--
+-- A boolean with a default rather than a nullable one: there is no "unknown"
+-- to keep apart from "a client's", unlike `terms_of_service_agreed`.
+ALTER TABLE accounts ADD COLUMN listener BOOLEAN NOT NULL DEFAULT 0;

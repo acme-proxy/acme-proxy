@@ -11,6 +11,11 @@
       <dt>Account</dt><dd><code>{{ account.id }}</code></dd>
       <dt>Endpoint</dt><dd><code>{{ account.endpoint }}</code></dd>
       <dt>Status</dt><dd><span class="badge {{ account.status }}">{{ account.status }}</span></dd>
+      {#- acme-proxy's own account, held to renew a listener's TLS
+          certificate from this endpoint; set by the listener only. -#}
+      {% if account.listener %}
+        <dt>Held by</dt><dd><span class="badge">listener</span> this server, for its own TLS certificate</dd>
+      {% endif %}
       <dt>Public key</dt><dd><code>{{ account.pubkeyFingerprint }}</code></dd>
       <dt>Created</dt><dd>{{ account.createdAt }}</dd>
       {#- The credential the account registered under. It may since have been
@@ -72,7 +77,11 @@
         <button class="danger"
                 hx-post="/ui/accounts/{{ account.id }}/deactivate"
                 hx-target="#account-card"
-                hx-confirm="Deactivate this account? It will no longer be able to request issuance.">
+                {% if account.listener -%}
+                hx-confirm="This account renews this server's own TLS certificate. Deactivating it makes the listener register a new account on its next pass. Deactivate it?"
+                {%- else -%}
+                hx-confirm="Deactivate this account? It will no longer be able to request issuance."
+                {%- endif %}>
           Deactivate
         </button>
       {% endif %}

@@ -244,6 +244,7 @@ pub const TABLES: &[TableSpec] = &[
             ("last_seen_ptr", Text),
             ("eab_kid", Uuid),
             ("terms_of_service_agreed", Bool),
+            ("listener", Bool),
         ],
     },
     TableSpec {
@@ -773,6 +774,19 @@ mod tests {
         assert!(
             agreed.contains(&Some(true)) && agreed.contains(&None),
             "an agreement and its absence both survive: {agreed:?}"
+        );
+
+        // The non-null `Bool`, set on one account only, for the same reason.
+        let listener = crate::sql::query("SELECT listener FROM accounts ORDER BY created_at, id;")
+            .fetch_all(&target)
+            .await
+            .expect("the accounts are readable")
+            .iter()
+            .map(|row| row.try_get::<bool>(0usize).expect("a bool"))
+            .collect::<Vec<_>>();
+        assert!(
+            listener.contains(&true) && listener.contains(&false),
+            "the listener's mark and a client's lack of one both survive: {listener:?}"
         );
     }
 

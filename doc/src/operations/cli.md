@@ -295,7 +295,10 @@ Read it without installing anything with `acme-proxy man | man -l -`.
   ever compares against these — pinning an identity to an address breaks CGNAT
   and mobile — and none of them reaches an ACME object.
 - `account deactivate` prevents the account from making any further requests. It
-  is the operator-side equivalent of a client deactivating itself.
+  is the operator-side equivalent of a client deactivating itself. The account
+  this server holds to renew a listener's own TLS certificate (shown as
+  `(listener)` in `account list`) asks first, unless `--yes`: the listener
+  then registers a new account on its next pass.
 - `account delete` cascades: every order, authorization and challenge belonging
   to the account is destroyed with it. The prompt names what will go.
 - `account delete` and `order delete` are **refused while a live certificate

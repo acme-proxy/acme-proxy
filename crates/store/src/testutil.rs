@@ -459,10 +459,11 @@ async fn sweep_stale_schemas(admin: &crate::db::Database) {
 /// asserts the seed is complete (every count above zero) before it copies
 /// anything.
 ///
-/// **Two accounts, not one.** `terms_of_service_agreed` is the manifest's only
-/// `Bool` column and it is nullable, so one account agrees and the other does
-/// not; with a single row the copy could carry `NULL` as `false` — or drop a
-/// `true` — and every count would still match.
+/// **Two accounts, not one.** `terms_of_service_agreed` and `listener` are the
+/// manifest's `Bool` columns, the first nullable, so one account agrees and is
+/// the listener's and the other is neither; with a single row the copy could
+/// carry `NULL` as `false` — or drop a `true` — and every count would still
+/// match.
 pub async fn seed_every_table(db: &std::sync::Arc<crate::db::Database>) {
     use crate::admin_recovery_code::AdminRecoveryCode;
     use crate::admin_session::{AdminSession, NewSession};
@@ -508,6 +509,10 @@ pub async fn seed_every_table(db: &std::sync::Arc<crate::db::Database>) {
         .set_terms_agreed(db)
         .await
         .expect("the agreement is recordable");
+    agreed
+        .mark_listener(db)
+        .await
+        .expect("the listener mark is recordable");
 
     // The standalone tables.
     Nonce::new().save(db).await.expect("a nonce");
