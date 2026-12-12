@@ -72,17 +72,6 @@ impl PageError {
         }
     }
 
-    /// `400` — the request named something that does not exist, and said so
-    /// itself (an unparseable filter, not a missing row).
-    #[must_use]
-    pub fn bad_request(message: impl Into<String>) -> Self {
-        Self::Rendered {
-            status: StatusCode::BAD_REQUEST,
-            code: "bad_request",
-            message: message.into(),
-        }
-    }
-
     /// `500` — anything the operator can only find in the log.
     #[must_use]
     pub fn internal() -> Self {
@@ -219,6 +208,14 @@ fn escape_html(raw: &str) -> String {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    /// A database failure on a page is an internal error, its detail left to
+    /// the log line.
+    #[test]
+    fn a_database_error_is_a_generic_internal_page() {
+        let page = PageError::from(sqlx::Error::PoolClosed);
+        assert_eq!(page.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     async fn body_of(error: PageError) -> String {
         let response = error.into_response();

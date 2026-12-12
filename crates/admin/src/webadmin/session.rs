@@ -1278,6 +1278,17 @@ mod tests {
         assert!(limiter.begin(v6("::ffff:192.0.2.7")).await.is_err());
     }
 
+    /// `Debug` names the limiter's settings and leaves the pool out.
+    #[tokio::test]
+    async fn a_limiter_debugs_as_its_settings() {
+        let database = Arc::new(Database::connect_for_test().await.unwrap());
+        let printed = format!("{:?}", LoginLimiter::new(database, 2, 300));
+        assert!(printed.starts_with("LoginLimiter {"), "{printed}");
+        assert!(printed.contains("max_attempts: 2"), "{printed}");
+        assert!(printed.contains("window_seconds: 300"), "{printed}");
+        assert!(printed.ends_with(".. }"), "{printed}");
+    }
+
     /// The property moving the counter into the database bought: two limiters
     /// over one database — two admin processes, or two configuration
     /// generations — spend one budget.

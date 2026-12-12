@@ -667,6 +667,29 @@ mod tests {
     }
 
     /// A valid override builds without touching the system resolver.
+    /// Every known type builds its real validator, in the configured order.
+    #[test]
+    fn every_type_builds_its_own_validator() {
+        let dns = DnsConfig {
+            resolver: Some("127.0.0.1:5300".to_string()),
+        };
+        let registry = from_config(
+            &cfg(&["http-01", "dns-01", "tls-alpn-01"], false),
+            &dns,
+            crate::testutil::no_proxies(),
+        )
+        .unwrap();
+        assert_eq!(registry.validators.len(), 3);
+        assert_eq!(
+            registry.enabled_types(),
+            [
+                HTTP_01.to_string(),
+                DNS_01.to_string(),
+                TLS_ALPN_01.to_string()
+            ]
+        );
+    }
+
     #[test]
     fn a_valid_dns_resolver_is_used_to_build_the_real_validators() {
         let dns = DnsConfig {

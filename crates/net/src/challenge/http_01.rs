@@ -412,7 +412,6 @@ impl HttpFetcher for HyperFetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::Resolver;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -752,26 +751,10 @@ mod tests {
     /// stub never would.
     mod loopback {
         use super::*;
-        use std::net::IpAddr;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        /// Every test here targets `127.0.0.1` literally, so `dns::connect`
-        /// short-circuits before ever asking a resolver anything.
-        struct UnreachableResolver;
-
-        #[async_trait]
-        impl Resolver for UnreachableResolver {
-            async fn reverse(&self, _ip: IpAddr) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-            async fn forward(&self, _name: &str) -> Result<Vec<IpAddr>, String> {
-                unreachable!("a literal 127.0.0.1 must short-circuit before this is called")
-            }
-            async fn txt(&self, _name: &str) -> Result<Vec<String>, String> {
-                unreachable!()
-            }
-        }
+        use crate::testutil::UnreachableResolver;
 
         fn fetcher() -> HyperFetcher {
             HyperFetcher::new(crate::testutil::outbound_with(Arc::new(

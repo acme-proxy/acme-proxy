@@ -413,6 +413,29 @@ async fn require_mfa_turns_the_challenge_page_into_an_enrolment_page() {
     let again = html_body(admin_page(&app, "/ui/login/mfa", Some(&pending), false).await).await;
     assert!(again.contains(&secret_base32), "the enrolment must resume");
 
+    // A mistyped code keeps the person on the same enrolment, secret and all,
+    // rather than handing them a new one to scan.
+    let wrong = if totp_code(&secret, 0) == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    let refused = admin_form_request(
+        &app,
+        Method::POST,
+        "/ui/login/mfa",
+        Some(&pending),
+        Some(&[("code", wrong)]),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    let body = html_body(refused).await;
+    assert!(body.contains("That code did not match"), "{body}");
+    assert!(
+        body.contains(&secret_base32),
+        "the same secret, not a new one"
+    );
+
     let confirmed = admin_form_request(
         &app,
         Method::POST,
@@ -2874,6 +2897,16 @@ async fn the_jobs_page_lists_shows_and_offers_cancel_and_run() {
         detail.contains(r#"hx-post="/ui/jobs/"#),
         "the danger zone renders: {detail}"
     );
+
+    // A job that is not there is a 404 page, not an empty card.
+    let missing = admin_page(
+        &app,
+        &format!("/ui/jobs/{}", acme_proxy_store::id::mint()),
+        Some(&session),
+        false,
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
     // The relay job's detail carries the upstream cross-link panel.
     let relay_detail = html_body(

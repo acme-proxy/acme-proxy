@@ -514,7 +514,32 @@ mod tests {
     use super::*;
     use acme_proxy_store::admin_session::NewSession;
 
+    /// A database failure stays one: it is never reported as a policy refusal.
+    #[test]
+    fn a_database_error_converts_to_the_database_variant() {
+        assert!(matches!(
+            UserError::from(sqlx::Error::PoolClosed),
+            UserError::Database(_)
+        ));
+    }
+
     const GOOD: &str = "a-long-enough-password";
+
+    /// The startup warning counts operators no security notice can reach;
+    /// setting an address takes one off the count.
+    #[tokio::test]
+    async fn the_startup_count_sees_only_operators_without_an_address() {
+        let db = db().await;
+        let mut alice = AdminUser::create("alice", "hash", None, &db).await.unwrap();
+        AdminUser::create("bob", "hash", None, &db).await.unwrap();
+        assert_eq!(operators_without_a_contact(db.clone()).await.unwrap(), 2);
+
+        alice
+            .set_contact_email(Some("alice@example.com"), &db)
+            .await
+            .unwrap();
+        assert_eq!(operators_without_a_contact(db).await.unwrap(), 1);
+    }
 
     async fn db() -> Arc<Database> {
         Arc::new(Database::connect_in_memory().await.unwrap())

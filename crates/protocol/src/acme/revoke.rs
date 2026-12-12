@@ -1289,4 +1289,79 @@ mod tests {
             JobOutcome::Failed(_)
         ));
     }
+
+    /// An order that is not there and one never issued read the same to an
+    /// ACME client: §7.6 gives it no way to tell them apart.
+    #[test]
+    fn a_missing_or_unissued_order_is_an_unknown_certificate() {
+        for error in [RevokeError::NotFound, RevokeError::NotIssued] {
+            let problem = Problem::from(error);
+            assert_eq!(
+                problem.to_value()["type"],
+                "urn:ietf:params:acme:error:malformed"
+            );
+            assert_eq!(problem.detail(), "Unknown certificate");
+        }
+    }
+
+    /// The actor stored in a queued revocation's payload comes back as it was
+    /// written; anything unrecognised is the CLI, the one surface with no id.
+    #[test]
+    fn the_payload_actor_round_trips_every_kind() {
+        use acme_proxy_core::audit::ActorKind;
+        for (kind, expected) in [
+            ("admin", ActorKind::Admin),
+            ("acme", ActorKind::Acme),
+            ("system", ActorKind::System),
+            ("cli", ActorKind::Cli),
+            ("nonsense", ActorKind::Cli),
+        ] {
+            let actor = payload_actor(&serde_json::json!({ "actor_kind": kind, "actor_id": "x" }));
+            assert_eq!(actor.kind, expected, "{kind}");
+            assert_eq!(actor.id.as_deref(), Some("x"));
+        }
+    }
+
+    /// A waiter reads a cancelled job as cancelled, and a failed one with no
+    /// recorded error still gets a reason to show.
+    #[tokio::test]
+    async fn await_job_reads_a_cancelled_or_reasonless_failed_job() {
+        use acme_proxy_store::job::{Job, NewJob};
+
+        let database = Database::connect_in_memory().await.unwrap();
+        let mut ids = Vec::new();
+        for (key, status) in [("a", "cancelled"), ("b", "failed")] {
+            let id = acme_proxy_store::id::mint();
+            Job::enqueue(
+                NewJob {
+                    id,
+                    kind: "signer_revoke",
+                    dedup_key: key,
+                    payload: &serde_json::json!({}),
+                    run_at: 0,
+                    deadline: None,
+                    max_attempts: 1,
+                },
+                &database,
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE jobs SET status = ? WHERE id = ?;")
+                .bind(status)
+                .bind(id)
+                .execute(database.raw_pool())
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+
+        assert_eq!(
+            await_job(&database, ids[0], Duration::ZERO).await.unwrap(),
+            JobSettled::Cancelled
+        );
+        assert_eq!(
+            await_job(&database, ids[1], Duration::ZERO).await.unwrap(),
+            JobSettled::Failed("no reason recorded".to_string())
+        );
+    }
 }

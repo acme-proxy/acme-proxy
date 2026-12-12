@@ -243,12 +243,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_renders_both_ways() {
+    async fn list_and_show_render_both_ways() {
         let db = db().await;
-        seed("nonce_sweep", "a", now_secs(), &db).await;
+        let sweep = seed("nonce_sweep", "a", now_secs(), &db).await;
         seed("signer_relay_issue", "b", now_secs(), &db).await;
         for json in [true, false] {
-            run_jobs_command(
+            for command in [
                 JobsCommand::List {
                     kind: None,
                     status: None,
@@ -256,13 +256,15 @@ mod tests {
                     offset: 0,
                     json,
                 },
-                true,
-                palette(),
-                &mut &b""[..],
-                db.clone(),
-            )
-            .await
-            .unwrap();
+                JobsCommand::Show {
+                    id: sweep.to_string(),
+                    json,
+                },
+            ] {
+                run_jobs_command(command, true, palette(), &mut &b""[..], db.clone())
+                    .await
+                    .unwrap();
+            }
         }
     }
 
@@ -373,6 +375,60 @@ mod tests {
         .unwrap_err();
         assert!(err.message.contains("running"), "{}", err.message);
         assert_eq!(err.kind(), CliErrorKind::BadRequest);
+    }
+
+    /// Cancelling an in-flight issuance settles its `processing` order, and the
+    /// confirmation says so.
+    #[tokio::test]
+    async fn cancel_an_issue_job_marks_its_order_invalid() {
+        let db = db().await;
+        let (account, _) = acme_proxy_store::account::Account::find_or_create(
+            "default",
+            &[4, 5, 6],
+            vec![],
+            &acme_proxy_core::audit::ClientContext::default(),
+            &db,
+        )
+        .await
+        .unwrap();
+        let order = acme_proxy_store::order::Order::create(
+            "default",
+            account.id,
+            vec![acme_proxy_core::identifier::Identifier::dns("example.com")],
+            now_secs() + 3600,
+            None,
+            None,
+            &db,
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE orders SET status = 'processing' WHERE id = ?;")
+            .bind(order.id)
+            .execute(db.raw_pool())
+            .await
+            .unwrap();
+        let id = seed(
+            acme_proxy_protocol::acme::issue::SIGNER_ISSUE_KIND,
+            &order.id.to_string(),
+            now_secs() + 3600,
+            &db,
+        )
+        .await;
+
+        run_jobs_command(
+            JobsCommand::Cancel { id: id.to_string() },
+            true,
+            palette(),
+            &mut &b""[..],
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        let reloaded = acme_proxy_store::order::Order::find_by_id(&order.id.to_string(), &db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.status.as_str(), "invalid");
     }
 
     #[tokio::test]
