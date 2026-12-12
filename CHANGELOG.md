@@ -268,12 +268,6 @@ migrated configuration before restarting.
   each name is validated, and every record is removed afterwards. A failed
   publish retracts the records already published. The old advice to raise
   `signer.relay.poll_timeout` with the number of names no longer applies.
-- **ARI's `Retry-After` follows the window it is sent with** (#54): half the
-  suggested window, between one minute and six hours, instead of a fixed six
-  hours. A 90-day certificate still gets six hours; a 24-hour one gets about an
-  hour, so a client polling at that pace lands inside a window that a six-hour
-  pace would have stepped over. Never past the window's end: a client asking
-  late is told to come back by the time the window closes.
 - **An upstream CA's stated refusal of a relayed order is final.**
   `rejectedIdentifier`, `unsupportedIdentifier` and `malformed` (a `notAfter`
   the upstream does not support, say) on the upstream `newOrder` invalidate
@@ -281,12 +275,9 @@ migrated configuration before restarting.
   retried until the attempts ran out and reported as a generic failure;
   `invalidProfile` becomes the local `invalidProfile`. A rate limit or an
   upstream fault is still retried.
-- **A requested `notAfter` less than an hour away is set aside**, by the local
-  CA and the relay alike, rather than signing a certificate that expires
-  before it can be installed.
-- **A local CA's leaf ends no later than the CA certificate** itself
-  (`local_ca_leaf_capped_at_ca_expiry`), and an expired CA refuses to issue
-  (`local_ca_expired`).
+- **A requested `notAfter` less than an hour away is set aside by the relay
+  too**, as the local CA does since 0.7.1, rather than ordering a certificate
+  that expires before it can be installed.
 - **A retired configuration key is refused naming where it was written** — the
   configuration file, the drop-in under `config.d/`, or the environment — as
   well as the key.
@@ -305,18 +296,59 @@ migrated configuration before restarting.
 
 ### Fixed
 
+- **A TSIG key or DNS provider token rotated in its `*_file` is picked up on
+  `SIGHUP`**, as a PKCS#11 `pin_file` is since 0.7.1: every `*_file` a signer
+  reads counts by its contents.
+
+## [0.7.1] — 2026-12-12
+
+### Changed
+
+- **ARI's `Retry-After` follows the window it is sent with** (#54): half the
+  suggested window, between one minute and six hours, instead of a fixed six
+  hours. A 90-day certificate still gets six hours; a 24-hour one gets about an
+  hour, so a client polling at that pace lands inside a window that a six-hour
+  pace would have stepped over. Never past the window's end: a client asking
+  late is told to come back by the time the window closes.
+
+### Fixed
+
 - **A relayed `dns-01` record is removed when its attempt runs out of time.**
-  The job's per-attempt timeout (`signer.relay.poll_timeout`) cut the attempt
-  off before its cleanup ran, and the next attempt skipped the authorization,
-  so the TXT record stayed at the name for good. A publish that answered an
-  error is retracted too, since a provider may have written it anyway. The
-  next attempt waits for such a retraction to finish before it publishes, so
-  the late retraction cannot delete the record that attempt publishes again.
-- **A secret rotated in its file is picked up on `SIGHUP`.** A signer was
-  reused across a reload when its configuration read the same, so a new
-  secret written to the same `*_file` path (a TSIG key, a DNS provider token,
-  a PKCS#11 `pin_file`) reached the server only on a restart. A `*_file` now
-  counts by its contents.
+  The job's per-attempt timeout (`signer.relay.poll_timeout_secs`) cut the
+  attempt off before its cleanup ran, and the next attempt skipped the
+  authorization, so the TXT record stayed at the name for good. An update the
+  nameserver answered with an error is retracted too, since it may have been
+  applied anyway. The next attempt waits for such a retraction to finish before
+  it publishes, so the late retraction cannot delete the record that attempt
+  publishes again.
+- **A PKCS#11 PIN rotated in its `pin_file` is picked up on `SIGHUP`.** A
+  signer was reused across a reload when its configuration read the same, so a
+  new PIN written to the same `signer.local_ca.pkcs11.pin_file` path reached
+  the server only on a restart. The file now counts by its contents.
+- **A local CA's leaf ends no later than the CA certificate** itself
+  (`local_ca_leaf_capped_at_ca_expiry`), and an expired CA refuses to issue
+  (`local_ca_expired`), instead of signing leaves no verifier accepts past
+  the CA's end.
+- **A requested `notAfter` less than an hour away is set aside** by the local
+  CA (`local_ca_requested_validity_discarded`), rather than signing a
+  certificate that expires before it can be installed.
+
+### Security
+
+- **lettre 0.11.26, for RUSTSEC-2026-0560 to -0565 and RUSTSEC-2026-0665 to
+  -0669**: SMTP command and header injection, STARTTLS reply injection, and
+  denial of service. lettre is the e-mail channel of `[notify]`. A lockfile
+  bump; nothing in the server changed.
+- **serde_json 1.0.157, for RUSTSEC-2026-0649, -0650 and -0659.** A lockfile
+  bump; nothing in the server changed.
+- **url 2.5.9, for RUSTSEC-2026-0592.** A lockfile bump; nothing in the server
+  changed.
+- **sqlx 0.9.1**, which bundles a SQLite past **RUSTSEC-2026-0459**
+  (libsqlite3-sys 0.40). A lockfile bump; nothing in the server changed.
+
+Only these packages moved, not the whole lockfile: the release line keeps
+rcgen 0.14.10, rustls 0.23.46 and prometheus-client 0.25.1, whose newer
+versions change behaviour.
 
 ## [0.7.0] — 2026-10-25
 
@@ -3248,7 +3280,8 @@ does *not* cover.
 - Admission control, request timeouts and body limits on the ACME routes.
 - Graceful shutdown on SIGTERM.
 
-[Unreleased]: https://github.com/acme-proxy/acme-proxy/compare/0.7.0...HEAD
+[Unreleased]: https://github.com/acme-proxy/acme-proxy/compare/0.7.1...HEAD
+[0.7.1]: https://github.com/acme-proxy/acme-proxy/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/acme-proxy/acme-proxy/compare/0.6.3...0.7.0
 [0.6.3]: https://github.com/acme-proxy/acme-proxy/compare/0.6.2...0.6.3
 [0.6.2]: https://github.com/acme-proxy/acme-proxy/compare/0.6.1...0.6.2
