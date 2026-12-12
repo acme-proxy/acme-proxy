@@ -2,7 +2,7 @@
 //! credentials (RFC 8555 §7.3.4).
 //!
 //! The secret is printed **once**, by `create`: nothing reads it back, and a
-//! lost credential is replaced rather than recovered. A credential scoped to a
+//! lost credential is replaced rather than recovered. A credential scoped to an
 //! endpoint is checked against the mounted set here, as it is on `/api` and
 //! `/ui`, because one scoped to an endpoint this configuration does not serve
 //! would be accepted and then never usable.
@@ -251,7 +251,7 @@ mod tests {
     /// operator can still fix the spelling — the same rule `/api` and `/ui`
     /// apply.
     #[tokio::test]
-    async fn create_refuses_a_endpoint_that_is_not_mounted() {
+    async fn create_refuses_an_endpoint_that_is_not_mounted() {
         let database = Arc::new(Database::connect_in_memory().await.unwrap());
         let config = config_from(
             r#"

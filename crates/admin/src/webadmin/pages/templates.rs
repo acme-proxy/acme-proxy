@@ -273,25 +273,35 @@ mod tests {
     /// defence against a stored `<script>` in an account contact or an EAB
     /// label. Asserted in both directions: turning it *on* for notify would
     /// quietly corrupt every email body.
+    ///
+    /// Rendered through the environments the server builds — this crate's
+    /// [`build_environment`] here, the notify one in
+    /// `notify::tests::a_notify_override_is_not_html_escaped` — so a loader or
+    /// an auto-escape callback set on either is what the test exercises, not
+    /// minijinja's bare default.
     #[test]
     fn auto_escaping_is_on_for_pages_and_off_for_notify() {
-        let mut env = minijinja::Environment::new();
-        env.add_template("page.html", "{{ value }}").unwrap();
-        env.add_template("mail.body.j2", "{{ value }}").unwrap();
+        let dir = acme_proxy_core::testutil::TempDir::new("autoescape");
+        dir.write("index.html", "{{ value }}");
+        let env = build_environment(dir.path().to_str().unwrap());
 
         let hostile = minijinja::context! { value => "<script>alert(1)</script>" };
 
         // minijinja escapes `/` as well, so the closing tag comes back as
         // `&lt;&#x2f;script&gt;` rather than `&lt;/script&gt;`.
         let page = env
-            .get_template("page.html")
+            .get_template("index.html")
             .unwrap()
             .render(hostile.clone())
             .unwrap();
         assert!(!page.contains("<script>"));
         assert_eq!(page, "&lt;script&gt;alert(1)&lt;&#x2f;script&gt;");
 
-        let mail = env
+        // The same environment, handed a `.j2` name, does not escape: the
+        // decision is the name's, which is why page templates stay `.html`.
+        let mut bare = env.clone();
+        bare.add_template("mail.body.j2", "{{ value }}").unwrap();
+        let mail = bare
             .get_template("mail.body.j2")
             .unwrap()
             .render(hostile)

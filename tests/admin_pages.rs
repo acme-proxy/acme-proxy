@@ -1829,6 +1829,12 @@ async fn the_eab_list_pages_and_a_new_credential_lands_on_the_refreshed_page() {
     assert!(first.contains(minted[2].as_str()), "{first}");
     assert!(!first.contains(minted[0].as_str()), "{first}");
     assert!(first.contains("1–1 of 3"), "{first}");
+    // The harness's `default` endpoint does not require EAB, and the mint
+    // form says so beside its name: a credential bound there is never asked for.
+    assert!(
+        first.contains(r#"<option value="default">default (EAB not required)</option>"#),
+        "{first}"
+    );
     // The pager's links carry the window forward, and it is a page step rather
     // than a reload: `#eab-table` is the swap target, so the form above it and
     // the secret beside it survive.

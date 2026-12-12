@@ -473,6 +473,12 @@ that an operator mints those rows by hand a few at a time. That was true of how
 the tables fill and said nothing about how long they have been filling — and it
 made a script learn one shape for the shell and another for `/api`.
 
+A listing's `--endpoint` filter (`account list`, `order list`, `audit list`,
+`upstream order list`) accepts a name the configuration does not mount, since
+rows outlive the endpoint that wrote them, but then prints a note on stderr
+naming the endpoints it does mount: an empty page for a typo would otherwise
+read like "nothing there".
+
 Every paged listing ends with a count, always and not only when the page is
 short:
 
@@ -694,7 +700,8 @@ Only relevant with `signer.backend = "relay"`.
 **`--endpoint` is required for `show`/`register` whenever the configuration
 defines more than one endpoint.** `[signer]` is a per-endpoint section, so
 acting on "the upstream" without saying which one would be acting on nothing. It
-may be omitted only when exactly one endpoint exists. `upstream order list`
+may be omitted only when exactly one endpoint exists. Both refuse an endpoint
+whose signer is not `relay`, which has no upstream. `upstream order list`
 takes `--endpoint` as an ordinary filter and is cross-endpoint without it.
 
 `upstream register` performs this proxy's own `newAccount` at the upstream CA

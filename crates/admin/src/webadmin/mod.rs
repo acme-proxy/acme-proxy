@@ -912,6 +912,14 @@ fn check_templates(template_dir: &str) -> anyhow::Result<()> {
                  default. Leave it empty to use the defaults"
             );
         }
+        // The endpoint pages were `profiles/` before 0.8; an override left
+        // there is never looked up, and the page silently reverts.
+        if path.join("profiles").is_dir() {
+            bail!(
+                "admin.template_dir `{template_dir}` holds `profiles/`, which was renamed \
+                 `endpoints/` in 0.8: move the overrides there, or they are never used"
+            );
+        }
     }
 
     let env = pages::templates::build_environment(template_dir);
@@ -1003,6 +1011,20 @@ mod tests {
 
         let error = check_templates(file.to_str().unwrap()).unwrap_err();
         assert!(error.to_string().contains("is not a directory"));
+    }
+
+    /// Overrides left under the pre-0.8 `profiles/` directory are refused by
+    /// name rather than silently ignored.
+    #[test]
+    fn a_template_dir_holding_the_renamed_profiles_pages_is_refused() {
+        let dir = acme_proxy_core::testutil::TempDir::new("admin-profiles-dir");
+        std::fs::create_dir_all(dir.join("profiles")).unwrap();
+        dir.write("profiles/list.html", "old");
+
+        let error = check_templates(dir.path().to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`endpoints/`"), "{error}");
     }
 
     /// A broken override should stop the process, not serve a `500` at three in

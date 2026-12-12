@@ -110,6 +110,27 @@ pub enum UpstreamOrderCommand {
 /// `[endpoints.le].signer.relay` was told "directory_url is not set", which
 /// was simply false; and if a *different* upstream happened to be configured
 /// globally, `register` would write the account key and `.kid` sidecar for the
+/// [`resolve_endpoint`], refusing an endpoint whose signer is not `relay`.
+///
+/// Its `[signer.relay]` section still deserializes, defaults and all, so
+/// without this `upstream show` would describe an upstream the endpoint never
+/// talks to and `register` would write an account key nothing reads. Worded
+/// like `endpoint issuer accept`'s refusal of a non-`local_ca` endpoint.
+fn relay_endpoint(
+    config: &Config,
+    wanted: Option<&str>,
+) -> Result<acme_proxy_core::config::EndpointConfig, CliError> {
+    let resolved = resolve_endpoint(config, wanted)?;
+    let backend = &resolved.sections.signer.backend;
+    if backend != "relay" {
+        return Err(CliError::failed(format!(
+            "endpoint `{}` uses the `{backend}` signer, which has no upstream CA",
+            resolved.name
+        )));
+    }
+    Ok(resolved)
+}
+
 pub async fn run_upstream_command(
     command: UpstreamCommand,
     reader: &mut impl BufRead,
@@ -123,7 +144,7 @@ pub async fn run_upstream_command(
             eab_hmac_key_file,
             endpoint,
         } => {
-            let resolved = resolve_endpoint(config, endpoint.as_deref())?;
+            let resolved = relay_endpoint(config, endpoint.as_deref())?;
             let cfg = &resolved.sections.signer.relay;
             if cfg.directory_url.is_empty() {
                 return Err(CliError::failed(
@@ -161,7 +182,7 @@ pub async fn run_upstream_command(
         }
 
         UpstreamCommand::Show { json, endpoint } => {
-            let resolved = resolve_endpoint(config, endpoint.as_deref())?;
+            let resolved = relay_endpoint(config, endpoint.as_deref())?;
             let cfg = &resolved.sections.signer.relay;
             let kid = relay::stored_kid(cfg);
             let key_present = std::path::Path::new(&cfg.account_key_path).exists();
@@ -303,7 +324,7 @@ mod tests {
         config
     }
 
-    /// The bug this resolution fixes: `[signer.relay]` written *inside* a
+    /// The bug this resolution fixes: `[signer.relay]` written *inside* an
     /// endpoint was invisible, because the command read the global base section
     /// that nothing ever serves from. An operator saw "directory_url is not
     /// set" for a configuration where it plainly was.
@@ -356,6 +377,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("nope"), "{error}");
+    }
+
+    /// An endpoint that does not relay has no upstream: `show` and `register`
+    /// refuse it by name rather than describing (or writing) a `[signer.relay]`
+    /// made of defaults nothing reads.
+    #[test]
+    fn a_non_relay_endpoint_has_no_upstream() {
+        let config = config_from(
+            r#"
+            [endpoints.le]
+            signer.backend = "relay"
+            [endpoints.internal]
+            "#,
+        );
+        assert_eq!(relay_endpoint(&config, Some("le")).unwrap().name, "le");
+        let error = relay_endpoint(&config, Some("internal")).unwrap_err();
+        assert_eq!(error.kind(), CliErrorKind::Failed);
+        assert!(error.message.contains("`internal`"), "{error}");
+        assert!(error.message.contains("`local_ca`"), "{error}");
     }
 
     use super::*;
@@ -441,11 +481,11 @@ mod tests {
     /// so registration stops before it can prompt for a credential.
     #[tokio::test]
     async fn registering_without_an_upstream_is_refused() {
-        // A real endpoint, but one whose signer is the default `local_ca` — so
-        // there genuinely is no upstream, which is what the message must say.
-        // (`Config::default()` would now fail earlier, on having no endpoints at
-        // all, and would not exercise this branch.)
-        let config = config_from("[endpoints.default]\n");
+        // A relay endpoint with no upstream named — which is what the message
+        // must say. (A `local_ca` endpoint is refused earlier, by
+        // `a_non_relay_endpoint_has_no_upstream`, and `Config::default()` on
+        // having no endpoints at all.)
+        let config = config_from("[endpoints.default]\nsigner.backend = \"relay\"\n");
         let mut reader: &[u8] = &[];
         let error = run_upstream_command(
             UpstreamCommand::Register {
@@ -510,7 +550,7 @@ mod tests {
     /// rather than failing — "nothing is set up" is a valid answer.
     #[tokio::test]
     async fn show_renders_an_unregistered_upstream() {
-        let config = config_from("[endpoints.default]\n");
+        let config = config_from("[endpoints.default]\nsigner.backend = \"relay\"\n");
         for json in [true, false] {
             let mut reader: &[u8] = &[];
             run_upstream_command(

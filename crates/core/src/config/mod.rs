@@ -223,37 +223,37 @@ impl Config {
         }
         let built = builder.add_source(environment).build()?;
 
-        let table: ::config::Map<String, ::config::Value> = built.clone().try_deserialize()?;
-        let root = ::config::Value::new(None, ::config::ValueKind::Table(table));
-        refuse_unit_suffixed_keys(&root, "")?;
+        // The cache keeps each value's origin (the file, or the environment),
+        // which a refusal names so the operator knows which source to edit.
+        refuse_unit_suffixed_keys(&built.cache, "")?;
+        refuse_renamed_tables(&built.cache)?;
         let mut config: Config = built.clone().try_deserialize()?;
+        refuse_fractional_seconds(&[
+            ("admin.session_ttl", config.admin.session_ttl),
+            (
+                "admin.session_idle_timeout",
+                config.admin.session_idle_timeout,
+            ),
+            ("admin.login_window", config.admin.login_window),
+            ("nonce.ttl", config.nonce.ttl),
+            ("jobs.retry_base", config.jobs.retry_base),
+            ("jobs.retry_max", config.jobs.retry_max),
+            ("jobs.lease", config.jobs.lease),
+        ])
+        .map_err(::config::ConfigError::Message)?;
         config.raw = Some(built);
         Ok(config)
     }
 
     /// The endpoints this configuration mounts, each fully populated: what the
     /// endpoint states, over what the matching global section states, over the
-    /// compiled defaults — resolved key by key, not section by section, so a
+    /// compiled defaults — resolved key by key, not section by section, so an
     /// endpoint changing one knob keeps the rest of the global section.
     ///
     /// Fails when nothing is left to serve: endpoints are the only way to serve
     /// ACME at all, and a server that silently answers nothing would be worse
     /// than one that refuses to start.
     pub fn resolve_endpoints(&self) -> anyhow::Result<Vec<EndpointConfig>> {
-        // Read off the raw sources, which hold every key a file or the
-        // environment wrote whether or not a field still declares it: the
-        // renamed table needs no dead field to be refused by name.
-        let has_old_table = self
-            .raw
-            .as_ref()
-            .is_some_and(|raw| raw.get::<::config::Value>("profiles").is_ok());
-        anyhow::ensure!(
-            !has_old_table,
-            "`[profiles.<name>]` was renamed to `[endpoints.<name>]` \
-             (`ACME_PROXY_PROFILES__…` to `ACME_PROXY_ENDPOINTS__…`), and each one is now \
-             served at `/endpoint/<name>/` instead of `/profile/<name>/`"
-        );
-
         let raw_endpoints = self
             .raw
             .as_ref()
@@ -274,6 +274,9 @@ impl Config {
             let sections = self.merged_sections(&raw_endpoint).map_err(|error| {
                 anyhow::anyhow!("endpoint `{name}`: invalid configuration: {error}")
             })?;
+
+            refuse_fractional_seconds(&[("order.validity", sections.order.validity)])
+                .map_err(|error| anyhow::anyhow!("endpoint `{name}`: {error}"))?;
 
             if sections.enabled {
                 endpoints.push(EndpointConfig { name, sections });
@@ -447,13 +450,74 @@ fn refuse_unit_suffixed_keys(
                 .map_or_else(|_| format!("30{unit}"), |number| format!("{number}{unit}"));
             let new_path = format!("{}{renamed}", here.strip_suffix(key.as_str()).unwrap_or(""));
             return Err(::config::ConfigError::Message(format!(
-                "`{here}` was renamed to `{new_path}`, which takes a duration with its \
-                 unit: `{renamed} = \"{example}\"`"
+                "`{here}`{} was renamed to `{new_path}`, which takes a duration with its \
+                 unit: `{renamed} = \"{example}\"`",
+                written_in(child)
             )));
         }
         refuse_unit_suffixed_keys(child, &here)?;
     }
     Ok(())
+}
+
+/// Refuses a zero, sub-second or fractional value for a key that is counted
+/// in whole seconds wherever it is used — a session lifetime, a rate-limit
+/// window, a nonce lifetime, a job lease or backoff, an order lifetime.
+///
+/// Each is stored or compared as whole seconds, so `"500ms"` would become `0`
+/// (a session that expires as it is created, a lease every job overruns, a
+/// login window that never counts a failure) and `"1500ms"` silently `1s`.
+/// Refusing at startup, naming the key, beats any of those.
+fn refuse_fractional_seconds(keys: &[(&str, ConfigDuration)]) -> Result<(), String> {
+    for (key, value) in keys {
+        let millis = value.as_millis();
+        if millis < 1_000 || millis % 1_000 != 0 {
+            return Err(format!(
+                "`{key}` is counted in whole seconds and must be at least \"1s\" \
+                 (got {value:?})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the tables renamed before 0.8 by name, wherever they were written.
+///
+/// Here rather than in [`Config::resolve_endpoints`] so every subcommand
+/// refuses them, not only those that mount endpoints: a CLI command reading a
+/// configuration whose endpoints silently vanished would act on the wrong
+/// ones. Read off the raw sources, which hold every key a file or the
+/// environment wrote whether or not a field still declares it.
+fn refuse_renamed_tables(root: &::config::Value) -> Result<(), ::config::ConfigError> {
+    let ::config::ValueKind::Table(table) = &root.kind else {
+        return Ok(());
+    };
+    if let Some(old) = table.get("profiles") {
+        return Err(::config::ConfigError::Message(format!(
+            "`[profiles.<name>]`{} was renamed to `[endpoints.<name>]` \
+             (`ACME_PROXY_PROFILES__…` to `ACME_PROXY_ENDPOINTS__…`), and each one is now \
+             served at `/endpoint/<name>/` instead of `/profile/<name>/`",
+            written_in(old)
+        )));
+    }
+    Ok(())
+}
+
+/// ` (in <source>)` for a value whose origin is known — the file it was read
+/// from, or the environment — or nothing. A table's origin is that of its
+/// first key, so a table is described by the first leaf found under it.
+fn written_in(value: &::config::Value) -> String {
+    fn origin(value: &::config::Value) -> Option<String> {
+        if let Some(origin) = value.origin() {
+            return Some(origin.to_string());
+        }
+        match &value.kind {
+            ::config::ValueKind::Table(table) => table.values().find_map(origin),
+            ::config::ValueKind::Array(items) => items.iter().find_map(origin),
+            _ => None,
+        }
+    }
+    origin(value).map_or_else(String::new, |origin| format!(" (in {origin})"))
 }
 
 fn as_table(value: ::config::Value) -> ::config::Map<String, ::config::Value> {
@@ -657,7 +721,56 @@ mod tests {
             let error = load_toml_error(body, env);
             assert!(error.contains(old), "{error}");
             assert!(error.contains(replacement), "{error}");
+            let source = if env.is_empty() {
+                "/config"
+            } else {
+                "environment"
+            };
+            assert!(error.contains(source), "the source must be named: {error}");
         }
+    }
+
+    /// A key counted in whole seconds refuses what would round to zero or
+    /// silently lose its fraction, naming the key; an endpoint's own
+    /// `order.validity` is refused naming the endpoint.
+    #[test]
+    fn a_key_counted_in_seconds_refuses_a_fraction() {
+        for (body, key) in [
+            (
+                "[admin]\nlogin_window = \"500ms\"\n",
+                "`admin.login_window`",
+            ),
+            ("[admin]\nsession_ttl = \"0s\"\n", "`admin.session_ttl`"),
+            ("[nonce]\nttl = \"1500ms\"\n", "`nonce.ttl`"),
+            ("[jobs]\nlease = \"0s\"\n", "`jobs.lease`"),
+        ] {
+            let error = load_toml_error(body, &[]);
+            assert!(error.contains(key), "{error}");
+            assert!(error.contains("whole seconds"), "{error}");
+        }
+        assert_eq!(
+            load_toml("[nonce]\nttl = \"2000ms\"\n").nonce.ttl,
+            ConfigDuration::from_secs(2)
+        );
+        let error = load_toml("[endpoints.le.order]\nvalidity = \"0s\"\n")
+            .resolve_endpoints()
+            .expect_err("a zero order lifetime must be refused")
+            .to_string();
+        assert!(error.contains("endpoint `le`"), "{error}");
+        assert!(error.contains("`order.validity`"), "{error}");
+    }
+
+    /// A retired key in a drop-in is refused naming that file, not only the
+    /// key: with a dozen drop-ins, the key alone leaves the operator grepping.
+    #[test]
+    fn a_unit_suffixed_key_in_a_drop_in_names_the_file() {
+        let dir = crate::testutil::TempDir::new("cfg-d");
+        dir.write("10-ok.toml", "[endpoints.le]\n");
+        dir.write("20-old.toml", "[jobs]\nlease_seconds = 60\n");
+        let dir_path = dir.path().to_string_lossy().into_owned();
+        let error = load_toml_error("", &[("ACME_PROXY_CONFIG_DIR", &dir_path)]);
+        assert!(error.contains("`jobs.lease_seconds`"), "{error}");
+        assert!(error.contains("20-old.toml"), "{error}");
     }
 
     /// A duration is written with its unit, from a file and from the
@@ -972,7 +1085,7 @@ mod tests {
     }
 
     /// The other half of the inheritance promise, and the reason
-    /// `[filter.rule.<name>]` is a map rather than an array of tables: a
+    /// `[filter.rule.<name>]` is a map rather than an array of tables: an
     /// endpoint overrides one field of one rule and inherits the rest, which an
     /// array could not express at all.
     #[test]
@@ -1056,13 +1169,28 @@ mod tests {
     /// operator wrote would be worse than not coming up.
     #[test]
     fn the_renamed_profiles_table_is_refused_by_name() {
-        for body in ["[profiles.le]\n", "[endpoints.le]\n[profiles.old]\n"] {
-            let error = load_toml(body)
-                .resolve_endpoints()
-                .expect_err("the old table must be refused")
-                .to_string();
+        for (body, env) in [
+            ("[profiles.le]\nenabled = true\n", &[][..]),
+            (
+                "[endpoints.le]\n[profiles.old.signer]\nbackend = \"relay\"\n",
+                &[],
+            ),
+            (
+                "[endpoints.le]\n",
+                &[("ACME_PROXY_PROFILES__OLD__ENABLED", "true")],
+            ),
+        ] {
+            // Refused by `load` itself, so a subcommand that never mounts
+            // endpoints refuses it too.
+            let error = load_toml_error(body, env);
             assert!(error.contains("[profiles.<name>]"), "{error}");
             assert!(error.contains("[endpoints.<name>]"), "{error}");
+            let source = if env.is_empty() {
+                "/config"
+            } else {
+                "environment"
+            };
+            assert!(error.contains(source), "the source must be named: {error}");
         }
     }
 
@@ -1244,7 +1372,7 @@ mod tests {
     /// `ACME_PROXY_ENDPOINTS__<NAME>__FILTER__CHECK__<NAME>__…`, two runtime
     /// names deep.
     #[test]
-    fn env_configures_a_endpoint_scoped_named_check() {
+    fn env_configures_an_endpoint_scoped_named_check() {
         let file = TempConfig::new("[endpoints.le]\n");
         let path = file.path();
         let _guard = EnvGuard::new(&[

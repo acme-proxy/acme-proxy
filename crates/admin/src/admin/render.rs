@@ -198,7 +198,7 @@ pub fn render_order_detail_json(detail: &OrderDetail, base_url: &str) -> Value {
 
 /// One background job, for `acme-proxy jobs list/show` and `GET /api/jobs`.
 ///
-/// `payload` is echoed verbatim — it is the subject's identity (an order id, a
+/// `payload` is echoed verbatim — it is the subject's identity (an order id, an
 /// endpoint name), never a secret, which the migration guarantees so an operator
 /// can read the table with `sqlite3`. Every optional member is **omitted** when
 /// absent, never nulled; `lastError` is text a far end wrote, so a web surface

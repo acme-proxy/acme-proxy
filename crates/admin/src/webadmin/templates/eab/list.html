@@ -22,7 +22,9 @@
         <select id="endpoint" name="endpoint">
           <option value="">every endpoint</option>
           {% for endpoint in endpoints %}
-            <option value="{{ endpoint.name }}">{{ endpoint.name }}</option>
+            {#- A credential bound to an endpoint that does not require EAB
+                is accepted but never asked for; say so before it is minted. -#}
+            <option value="{{ endpoint.name }}">{{ endpoint.name }}{% if not endpoint.eabEnabled %} (EAB not required){% endif %}</option>
           {% endfor %}
         </select>
       </div>

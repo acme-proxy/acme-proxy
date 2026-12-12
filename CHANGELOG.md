@@ -83,6 +83,12 @@ migrated configuration before restarting.
 
   The `audit_loaded` log event carries `retention_seconds` (was
   `retention_days`). Log fields keep their unit suffixes (`timeout_ms`, …).
+- **A key counted in whole seconds refuses a zero, sub-second or fractional
+  value**: `admin.session_ttl`, `admin.session_idle_timeout`,
+  `admin.login_window`, `nonce.ttl`, `jobs.retry_base`, `jobs.retry_max`,
+  `jobs.lease` and each endpoint's `order.validity`. Each is used as whole
+  seconds, so `"500ms"` became `0` (a session expiring as it is created, a
+  lease every job overruns) and `"1500ms"` silently `1s`.
 - **`signer.local_ca.leaf_validity` below one hour is refused at startup.**
   Every leaf is backdated by an hour on top of its lifetime; a shorter lifetime
   (and `0`, which signed a leaf valid only before it was issued) is a mistake.
@@ -92,7 +98,8 @@ migrated configuration before restarting.
   Every operator-facing spelling moved, with no alias:
   - Configuration: `[profiles.<name>]` → `[endpoints.<name>]`, and
     `ACME_PROXY_PROFILES__<NAME>__…` → `ACME_PROXY_ENDPOINTS__<NAME>__…`. The
-    old table is refused by name at startup.
+    old table is refused by name by every command, not only `serve`, naming
+    the file (or the environment) it was written in.
   - **ACME URLs**: `/profile/<name>/…` → `/endpoint/<name>/…`. **Every
     client's directory URL must be updated**. The account a client saved holds
     a `kid` under the old URL, which no longer answers; a `newAccount` with the
@@ -106,7 +113,11 @@ migrated configuration before restarting.
     in `events` lists and override templates, e.g.
     `email/endpoint_mounted.subject.j2`), and the `profile` member and template
     variable → `endpoint` in every event body, webhook template and `custom`
-    notifier input.
+    notifier input. A `notify.template_dir` still holding a `profile_mounted`
+    file, or a template using `{{ profile }}` (which would render empty), is
+    refused at startup, naming the file.
+  - Web admin overrides: `admin.template_dir`'s `profiles/` → `endpoints/`; a
+    `profiles/` directory left there is refused at startup.
   - `acme-proxy filter show|explain --json`: `profile` → `endpoint`.
   - Metrics: the `profile` label → `endpoint` on every series. Dashboards and
     alerts that select on it must be edited; the bundled Grafana dashboard is.
@@ -230,6 +241,21 @@ migrated configuration before restarting.
 - **A local CA's leaf ends no later than the CA certificate** itself
   (`local_ca_leaf_capped_at_ca_expiry`), and an expired CA refuses to issue
   (`local_ca_expired`).
+- **A retired configuration key is refused naming where it was written** — the
+  configuration file, the drop-in under `config.d/`, or the environment — as
+  well as the key.
+- **`acme-proxy upstream show|register` refuse an endpoint whose signer is not
+  `relay`**, instead of describing (or writing) an upstream made of defaults
+  that endpoint never talks to.
+- **A listing's `--endpoint` filter naming an endpoint the configuration does
+  not mount prints a note on stderr** (`account list`, `order list`,
+  `audit list`, `upstream order list`). It is still answered, since rows
+  outlive their endpoint, but an empty page for a typo no longer reads like
+  "nothing there".
+- **The web admin's EAB form marks an endpoint that does not require EAB**,
+  where a credential bound to it would never be asked for.
+- **A `notify.template_dir` override that does not compile is refused at
+  startup**, rather than failing each delivery that uses it.
 
 ### Fixed
 

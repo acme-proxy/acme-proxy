@@ -220,7 +220,7 @@ async fn each_directory_advertises_its_own_prefix() {
 /// The whole lifecycle works through a nested router — the proof that
 /// `Router::nest`'s path rewriting and the RFC 8555 §6.4 `url` check agree.
 #[tokio::test]
-async fn a_full_lifecycle_runs_under_a_endpoint_prefix() {
+async fn a_full_lifecycle_runs_under_an_endpoint_prefix() {
     let app = two_endpoints().await;
     let signer = EcSigner::new();
     let account = register(&app, "a", &signer).await;
@@ -607,7 +607,7 @@ async fn filters_apply_to_their_own_endpoint_only() {
     // this test is about is which endpoint the filter applied to.
 }
 
-/// Server-level routes live at the root and nowhere else; ACME lives under a
+/// Server-level routes live at the root and nowhere else; ACME lives under an
 /// endpoint and nowhere else. Anything in between is a 404, never a surprise.
 #[tokio::test]
 async fn routing_separates_server_routes_from_acme_routes() {

@@ -429,7 +429,11 @@ pub async fn dispatch(
         std::io::stdout().is_terminal(),
         std::env::var("NO_COLOR").ok().as_deref(),
     );
-    match command.unwrap_or(Command::Serve { role: None }) {
+    let command = command.unwrap_or(Command::Serve { role: None });
+    if let Some(note) = unmounted_filter_note(&command, config) {
+        eprintln!("{note}");
+    }
+    match command {
         Command::Serve { role } => serve(role, config.clone(), database).await,
         Command::Migrate => migrate(palette, database).await,
         Command::Init => init(palette, config, database).await,
@@ -472,6 +476,47 @@ pub async fn dispatch(
             generate::write(&command, &mut std::io::stdout().lock())
         }
     }
+}
+
+/// The `--endpoint` filter of a listing, when it names an endpoint this
+/// configuration does not mount.
+///
+/// Not refused: rows outlive the endpoint they were written at, so filtering
+/// on a removed endpoint is a legitimate question. But an empty page for a
+/// typo reads exactly like "nothing there", so the listing says, on stderr
+/// (stdout is what a script parses), that the name is not one it serves.
+fn unmounted_filter_note(command: &Command, config: &Config) -> Option<String> {
+    let endpoint = match command {
+        Command::Account {
+            command: account::AccountCommand::List { endpoint, .. },
+        }
+        | Command::Order {
+            command: order::OrderCommand::List(order::OrderListArgs { endpoint, .. }),
+        }
+        | Command::Audit {
+            command: audit::AuditCommand::List { endpoint, .. },
+        }
+        | Command::Upstream {
+            command:
+                upstream::UpstreamCommand::Order {
+                    command: upstream::UpstreamOrderCommand::List { endpoint, .. },
+                },
+        } => endpoint.as_deref()?,
+        _ => return None,
+    };
+    let mounted = config.resolve_endpoints().ok()?;
+    if mounted.iter().any(|candidate| candidate.name == endpoint) {
+        return None;
+    }
+    let names: Vec<&str> = mounted
+        .iter()
+        .map(|candidate| candidate.name.as_str())
+        .collect();
+    Some(format!(
+        "note: no endpoint named `{endpoint}` in this configuration (it has {}); \
+         only rows left by a removed endpoint can match",
+        names.join(", ")
+    ))
 }
 
 /// Runs the ACME HTTP(S) server until a shutdown signal arrives.
