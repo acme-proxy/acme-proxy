@@ -241,11 +241,14 @@ impl AcmeProfiles {
 
     /// The profile an order is accepted under, given the one it named.
     ///
-    /// - A forced profile wins, whatever was named.
+    /// - A forced profile is the only one offered: an order naming none gets
+    ///   it, and an order naming another is refused, as a named profile the
+    ///   directory does not list always is.
     /// - A named profile must be offered — unless the offer is unknown, in
-    ///   which case it is passed through for the upstream to judge, or empty,
-    ///   in which case it is ignored as it always was: a client is not refused
-    ///   by a server that advertises no profiles for naming one.
+    ///   which case it is passed through for the upstream to judge (if it is
+    ///   a plausible name: see [`MAX_PROFILE_NAME`]), or empty, in which case
+    ///   it is ignored as it always was: a client is not refused by a server
+    ///   that advertises no profiles for naming one.
     /// - Nothing named takes the default.
     ///
     /// # Errors
@@ -253,12 +256,25 @@ impl AcmeProfiles {
     /// [`UnknownProfile`] when the named profile is not among those offered.
     pub fn resolve(&self, requested: Option<&str>) -> Result<Option<String>, UnknownProfile> {
         if let Some(forced) = &self.forced {
-            return Ok(Some(forced.clone()));
+            return match requested {
+                None => Ok(Some(forced.clone())),
+                Some(requested) if requested == forced => Ok(Some(forced.clone())),
+                Some(requested) => Err(UnknownProfile {
+                    requested: requested.to_string(),
+                    offered: vec![forced.clone()],
+                }),
+            };
         }
         let Some(requested) = requested else {
             return Ok(self.default.clone());
         };
         match &self.offered {
+            // Passed through to an upstream not yet heard from, so bounded:
+            // a client cannot have this server send it an arbitrary string.
+            None if !plausible_profile_name(requested) => Err(UnknownProfile {
+                requested: requested.chars().take(MAX_PROFILE_NAME).collect(),
+                offered: Vec::new(),
+            }),
             None => Ok(Some(requested.to_string())),
             Some(offered) if offered.is_empty() => Ok(None),
             Some(offered) if offered.contains_key(requested) => Ok(Some(requested.to_string())),
@@ -268,6 +284,20 @@ impl AcmeProfiles {
             }),
         }
     }
+}
+
+/// The longest ACME profile name passed through to an upstream whose offer is
+/// not yet known. Every profile name in use is a short word (`classic`,
+/// `shortlived`, `tlsserver`).
+pub const MAX_PROFILE_NAME: usize = 64;
+
+/// A profile name worth passing to an upstream unseen: 1 to
+/// [`MAX_PROFILE_NAME`] ASCII letters, digits, `-`, `_` or `.`.
+fn plausible_profile_name(name: &str) -> bool {
+    (1..=MAX_PROFILE_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// A pluggable certificate-issuance backend.
@@ -409,6 +439,15 @@ pub enum SignerError {
     /// would hand the client a certificate it did not ask for.
     #[error("Unknown ACME profile `{0}`")]
     InvalidProfile(String),
+    /// The backend decided against this order, with a stated reason that
+    /// asking again would only repeat: an upstream CA answering `newOrder`
+    /// with `rejectedIdentifier` or `malformed`, say. A verdict on the order,
+    /// like [`BadCsr`](Self::BadCsr), rather than a failure to retry until
+    /// the attempts run out. `identifier` says the refusal is about a name
+    /// (maps to `Problem::rejected_identifier`, 403); otherwise it is about
+    /// the request this server made (`Problem::server_internal`, 500).
+    #[error("Refused by the signer backend: {detail}")]
+    Refused { identifier: bool, detail: String },
     /// The backend failed to sign (should not happen in normal operation).
     /// Maps to `Problem::server_internal` (500).
     #[error("Internal signer error: {0}")]
@@ -793,6 +832,17 @@ mod tests {
         };
         assert_eq!(unknown.resolve(Some("x")).unwrap().as_deref(), Some("x"));
         assert_eq!(unknown.resolve(None).unwrap(), None);
+        // Passed through unseen only when it could be a profile name at all.
+        let longest = "p".repeat(MAX_PROFILE_NAME);
+        assert_eq!(unknown.resolve(Some(&longest)).unwrap(), Some(longest));
+        for implausible in ["", "two words", "x\n", &"p".repeat(MAX_PROFILE_NAME + 1)] {
+            let refusal = unknown.resolve(Some(implausible)).unwrap_err();
+            assert!(refusal.offered.is_empty(), "{implausible:?}");
+            assert!(
+                refusal.requested.len() <= MAX_PROFILE_NAME,
+                "{implausible:?}"
+            );
+        }
     }
 
     /// What the directory lists: the offer, nothing for none, the forced

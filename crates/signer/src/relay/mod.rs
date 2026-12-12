@@ -34,7 +34,7 @@
 //! lease expiry rather than only by a restart.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::prelude::*;
@@ -69,7 +69,9 @@ pub use account::{register_upstream_account, stored_kid};
 pub use eab::decode_secret;
 use flow::{OrderContext, relay_spec};
 pub use flow::{RELAY_JOB_KIND, abandon_relayed_order};
-use wire::{RenewalInfoView, UpstreamOrderView, parse_rfc3339, upstream_to_signer_error};
+use wire::{
+    RenewalInfoView, UpstreamOrderView, new_order_error, parse_rfc3339, upstream_to_signer_error,
+};
 
 /// How this proxy satisfies the *upstream's* domain-control requirement.
 pub enum ChallengeStrategy {
@@ -266,7 +268,7 @@ impl RelaySigner {
             outbound: parts.egress.outbound(),
             timeout: poll.timeout,
             forced_profile: forced_profile(cfg),
-            client: tokio::sync::OnceCell::new_with(Some(client.clone())),
+            directory: tokio::sync::Mutex::new(DirectoryCache::seeded(client.clone())),
             http01: match &strategy {
                 ChallengeStrategy::Http01(tokens) => Some(tokens.clone()),
                 ChallengeStrategy::Bypass | ChallengeStrategy::Dns01(_) => None,
@@ -424,7 +426,7 @@ impl SignerBackend for RelaySigner {
                 Some(&payload),
             )
             .await
-            .map_err(upstream_to_signer_error)?;
+            .map_err(|error| new_order_error(error, request.profile.as_deref()))?;
 
         let order_url = response.location.clone().ok_or_else(|| {
             SignerError::Internal("upstream newOrder returned no Location header".to_string())
@@ -524,17 +526,60 @@ impl SignerBackend for RelaySigner {
 /// Built from configuration by every role. It holds no account key — its one
 /// upstream call, `renewalInfo`, is unauthenticated — and discovers the
 /// upstream directory lazily, on the first request that needs it, so a process
-/// that never serves ARI never dials the upstream at all. A failed discovery is
-/// retried on the next request, and the handler answers the local estimate
-/// meanwhile.
+/// that never serves ARI never dials the upstream at all. See
+/// [`DirectoryCache`] for how long an answer, and a failure, are kept.
 pub struct RelayInfo {
     directory_url: String,
     outbound: acme_proxy_net::http_client::Outbound,
     timeout: Duration,
-    client: tokio::sync::OnceCell<Arc<AcmeClient>>,
+    directory: tokio::sync::Mutex<DirectoryCache>,
     http01: Option<Arc<dyn http01::TokenStore>>,
     /// `signer.relay.profile`, when set: the one profile listed and issued.
     forced_profile: Option<String>,
+}
+
+/// The upstream's directory as the read side last saw it.
+///
+/// An answer is kept for [`DIRECTORY_REFRESH`], then fetched again, so a
+/// profile the upstream adds or withdraws reaches this endpoint's directory
+/// without a restart. If that fetch fails the old answer goes on serving: an
+/// upstream that was reachable an hour ago most likely still offers what it
+/// did. A failure with nothing to fall back on is remembered for
+/// [`DISCOVERY_RETRY`]: while the upstream is down, every client's
+/// `GET /directory` would otherwise wait out the discovery (up to
+/// [`PROFILE_DISCOVERY_BUDGET`]) and dial the upstream again.
+///
+/// Behind a `tokio` mutex held across the fetch, so concurrent requests make
+/// one fetch, not one each.
+#[derive(Default)]
+struct DirectoryCache {
+    client: Option<(Arc<AcmeClient>, Instant)>,
+    failed: Option<Instant>,
+    refresh: Option<Duration>,
+    retry: Option<Duration>,
+}
+
+/// How long the read side trusts a directory it fetched; see [`DirectoryCache`].
+const DIRECTORY_REFRESH: Duration = Duration::from_secs(3600);
+
+/// How long a failed discovery is answered from memory; see [`DirectoryCache`].
+const DISCOVERY_RETRY: Duration = Duration::from_secs(60);
+
+impl DirectoryCache {
+    fn seeded(client: Arc<AcmeClient>) -> Self {
+        Self {
+            client: Some((client, Instant::now())),
+            ..Self::default()
+        }
+    }
+
+    fn refresh(&self) -> Duration {
+        self.refresh.unwrap_or(DIRECTORY_REFRESH)
+    }
+
+    fn retry(&self) -> Duration {
+        self.retry.unwrap_or(DISCOVERY_RETRY)
+    }
 }
 
 /// How long a request may wait on the upstream's directory to learn which
@@ -563,14 +608,16 @@ fn leaf_validity(cfg: &RelayConfig) -> anyhow::Result<Option<Duration>> {
 /// The `notAfter` an upstream order asks for, in epoch seconds: `now` plus
 /// `leaf_validity`, or the client's own `notAfter` when that is earlier and
 /// still ahead. A client can shorten a certificate, never extend it — the rule
-/// `local_ca` holds a window to — and one already past is discarded rather
-/// than sent for the upstream to refuse.
+/// `local_ca` holds a window to — and one less than the minimum lifetime
+/// away (an hour, `local_ca`'s floor) is discarded rather than sent for a
+/// certificate that expires before it is installed.
 fn upstream_not_after(now: i64, leaf_validity: Duration, requested: Option<i64>) -> i64 {
     // Bounded by `check_leaf_validity`, so neither conversion nor the
     // addition can overflow.
     let cap = now + i64::try_from(leaf_validity.as_secs()).unwrap_or(i64::MAX - now);
+    let earliest = now + crate::local_ca::MIN_LEAF_VALIDITY.as_secs_i64();
     requested
-        .filter(|wanted| *wanted > now && *wanted < cap)
+        .filter(|wanted| *wanted >= earliest && *wanted < cap)
         .unwrap_or(cap)
 }
 
@@ -634,22 +681,69 @@ impl RelayInfo {
             directory_url: cfg.directory_url.clone(),
             outbound: parts.egress.outbound(),
             timeout,
-            client: tokio::sync::OnceCell::new(),
+            directory: tokio::sync::Mutex::default(),
             http01,
             forced_profile: forced_profile(cfg),
         })
     }
 
-    /// The upstream's directory, discovered on first use.
-    async fn client(&self) -> Result<&Arc<AcmeClient>, SignerError> {
-        self.client
-            .get_or_try_init(|| async {
-                AcmeClient::discover(&self.directory_url, self.outbound.clone(), self.timeout)
-                    .await
-                    .map(Arc::new)
-            })
-            .await
-            .map_err(upstream_to_signer_error)
+    /// The upstream's directory: remembered, fetched when there is none or it
+    /// is due for a refresh, and a recent failure answered from memory. See
+    /// [`DirectoryCache`].
+    async fn client(&self) -> Result<Arc<AcmeClient>, SignerError> {
+        let mut cache = self.directory.lock().await;
+        let now = Instant::now();
+        if let Some((client, fetched)) = &cache.client
+            && now.duration_since(*fetched) < cache.refresh()
+        {
+            return Ok(client.clone());
+        }
+        if let Some(failed) = cache.failed
+            && now.duration_since(failed) < cache.retry()
+        {
+            return match &cache.client {
+                Some((client, _)) => Ok(client.clone()),
+                None => Err(SignerError::Internal(format!(
+                    "the upstream directory was unreachable {}s ago; asked again after {}s",
+                    now.duration_since(failed).as_secs(),
+                    cache.retry().as_secs()
+                ))),
+            };
+        }
+        match AcmeClient::discover(&self.directory_url, self.outbound.clone(), self.timeout).await {
+            Ok(client) => {
+                let client = Arc::new(client);
+                cache.client = Some((client.clone(), Instant::now()));
+                cache.failed = None;
+                Ok(client)
+            }
+            Err(error) => {
+                cache.failed = Some(Instant::now());
+                match &cache.client {
+                    Some((client, _)) => {
+                        warn!(event = "upstream_directory_refresh_failed", outcome = "failure", error = %error);
+                        Ok(client.clone())
+                    }
+                    None => Err(upstream_to_signer_error(error)),
+                }
+            }
+        }
+    }
+
+    /// The directory already in memory, if any, without waiting or fetching.
+    fn known_client(&self) -> Option<Arc<AcmeClient>> {
+        self.directory
+            .try_lock()
+            .ok()
+            .and_then(|cache| cache.client.as_ref().map(|(client, _)| client.clone()))
+    }
+
+    /// Shortens the refresh and retry intervals, so a test need not wait them.
+    #[cfg(test)]
+    pub(crate) async fn set_intervals(&self, refresh: Duration, retry: Duration) {
+        let mut cache = self.directory.lock().await;
+        cache.refresh = Some(refresh);
+        cache.retry = Some(retry);
     }
 }
 
@@ -718,8 +812,7 @@ impl SignerInfo for RelayInfo {
         if let Some(forced) = &self.forced_profile {
             return AcmeProfiles {
                 offered: self
-                    .client
-                    .get()
+                    .known_client()
                     .map(|client| client.directory().meta.profiles.clone()),
                 default: None,
                 forced: Some(forced.clone()),
@@ -732,6 +825,13 @@ impl SignerInfo for RelayInfo {
                 None
             }
             Err(_) => {
+                // The fetch was dropped mid-flight and recorded nothing: say it
+                // failed, or the next request waits the budget out again. Not
+                // if another request is fetching right now; it will record its
+                // own outcome.
+                if let Ok(mut cache) = self.directory.try_lock() {
+                    cache.failed = Some(Instant::now());
+                }
                 warn!(
                     event = "upstream_profiles_unavailable",
                     outcome = "failure",

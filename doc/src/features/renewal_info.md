@@ -52,9 +52,12 @@ hours:
 That is what keeps [short-lived
 certificates](../signers/local_ca.md#short-lived-certificates) renewable through
 ARI: a fixed six-hour pace would step clean over a 24-hour certificate's whole
-window. A revoked certificate gets one minute, since its window is already in
-the past. The pace follows the window actually served, so a window relayed from
-an upstream CA is paced the same way.
+window. It never reaches past the window's end either: a client asking late in
+the window is told to come back by the time it closes (ten minutes before the
+end, it is told ten minutes), and one asking after it, within a minute. A
+revoked certificate gets one minute, since its window is already in the past.
+The pace follows the window actually served, so a window relayed from an
+upstream CA is paced the same way.
 
 ## The `replaces` field
 

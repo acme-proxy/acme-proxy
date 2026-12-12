@@ -184,7 +184,16 @@ migrated configuration before restarting.
   - `relay` passes the upstream CA's profiles through, and relays each order's
     choice in the upstream `newOrder`. `signer.relay.profile` forces one
     instead — e.g. Let's Encrypt's `shortlived` — and the worker refuses to
-    start if the upstream does not advertise it.
+    start if the upstream does not advertise it. The forced profile is the
+    only one the directory lists: an order naming another is refused with
+    `invalidProfile`. While a relay has not yet read its upstream's directory,
+    a named profile is passed on only if it is 1 to 64 letters, digits, `-`,
+    `_` or `.`. The upstream directory is re-read hourly, and a failed read is
+    remembered for a minute, so `GET /directory` does not wait on an
+    unreachable upstream for every client.
+  - An order accepted under a profile the worker does not offer yet (the
+    `acme` process was reloaded first) is retried for its first three
+    attempts before it is refused with `invalidProfile`.
   - Orders record their profile in a new nullable `orders.profile` column
     (migration `20261027120000_order_acme_profile`).
 
@@ -199,7 +208,21 @@ migrated configuration before restarting.
   suggested window, between one minute and six hours, instead of a fixed six
   hours. A 90-day certificate still gets six hours; a 24-hour one gets about an
   hour, so a client polling at that pace lands inside a window that a six-hour
-  pace would have stepped over.
+  pace would have stepped over. Never past the window's end: a client asking
+  late is told to come back by the time the window closes.
+- **An upstream CA's stated refusal of a relayed order is final.**
+  `rejectedIdentifier`, `unsupportedIdentifier` and `malformed` (a `notAfter`
+  the upstream does not support, say) on the upstream `newOrder` invalidate
+  the local order at once, with the upstream's reason, instead of being
+  retried until the attempts ran out and reported as a generic failure;
+  `invalidProfile` becomes the local `invalidProfile`. A rate limit or an
+  upstream fault is still retried.
+- **A requested `notAfter` less than an hour away is set aside**, by the local
+  CA and the relay alike, rather than signing a certificate that expires
+  before it can be installed.
+- **A local CA's leaf ends no later than the CA certificate** itself
+  (`local_ca_leaf_capped_at_ca_expiry`), and an expired CA refuses to issue
+  (`local_ca_expired`).
 
 ### Fixed
 

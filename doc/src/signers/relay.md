@@ -338,8 +338,10 @@ marked invalid.
 
 **`profile`** (`String`) — *Default: `""` | Env: `ACME_PROXY_SIGNER__RELAY__PROFILE`*
 
-The [ACME profile](#acme-profiles) every upstream order asks for, whatever a
-client named. Empty relays the upstream's profiles. Must be one the upstream
+The [ACME profile](#acme-profiles) every upstream order asks for: the only one
+this endpoint's directory lists, so a client naming none gets it and a client
+naming another is refused with `invalidProfile`. Empty relays the upstream's
+profiles. Must be one the upstream
 advertises, or the worker refuses to start.
 
 **`leaf_validity`** (`Duration`) — *Default: `"0s"` | Env: `ACME_PROXY_SIGNER__RELAY__LEAF_VALIDITY`*

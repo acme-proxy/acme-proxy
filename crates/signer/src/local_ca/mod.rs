@@ -81,6 +81,10 @@ pub struct LocalCa {
     issuer: Arc<Issuer<'static, CaSigningKey>>,
     /// The CA certificate PEM, appended after the leaf to form the chain.
     ca_pem: String,
+    /// The CA certificate's own `notAfter`, in epoch seconds: no leaf is
+    /// signed past it, since no verifier would accept the part beyond.
+    /// `None` only if the certificate could not be read for it.
+    ca_not_after: Option<i64>,
     /// Issued-leaf validity (backend policy — see the module doc).
     leaf_validity: ConfigDuration,
     /// What an issued leaf says about this CA's own services: where its CRL
@@ -117,7 +121,7 @@ const MAX_LEAF_VALIDITY: ConfigDuration = ConfigDuration::from_days(36_525);
 /// [`CLOCK_SKEW_ALLOWANCE`] on top of its lifetime, so below an hour the
 /// backdate would be most of what a verifier sees — and `"0s"` would sign a
 /// leaf whose only validity is the hour before it was issued.
-const MIN_LEAF_VALIDITY: ConfigDuration = ConfigDuration::from_hours(1);
+pub(crate) const MIN_LEAF_VALIDITY: ConfigDuration = ConfigDuration::from_hours(1);
 
 /// The leaf validity window to sign, given this CA's policy and what the order
 /// asked for (RFC 8555 §7.4's `notBefore`/`notAfter`).
@@ -156,10 +160,25 @@ fn clamp_leaf_validity(
         .and_then(to_time)
         .filter(|wanted| *wanted > default_start)
         .unwrap_or(default_start);
-    let end = requested
-        .not_after
-        .and_then(to_time)
-        .filter(|wanted| *wanted < default_end)
+    // A `notAfter` less than [`MIN_LEAF_VALIDITY`] away is set aside: the
+    // floor `leaf_validity` is held to holds for a request too, or a client
+    // could have a certificate signed that expires before it is installed.
+    // In whole seconds, as a certificate's times are and as the request came.
+    let earliest_end = now.unix_timestamp() + MIN_LEAF_VALIDITY.as_secs_i64();
+    let wanted_end = requested.not_after.and_then(to_time);
+    if let Some(wanted) = wanted_end
+        && wanted.unix_timestamp() < earliest_end
+    {
+        warn!(
+            event = "local_ca_requested_validity_discarded",
+            outcome = "advisory",
+            not_before = ?requested.not_before,
+            not_after = ?requested.not_after,
+            "requested notAfter is less than the minimum lifetime away",
+        );
+    }
+    let end = wanted_end
+        .filter(|wanted| wanted.unix_timestamp() >= earliest_end && *wanted < default_end)
         .unwrap_or(default_end);
 
     if start >= end {
@@ -174,6 +193,37 @@ fn clamp_leaf_validity(
     }
 
     (start, end)
+}
+
+/// `not_after`, or the CA's own `notAfter` when that comes first: a leaf
+/// outliving its issuer is valid for nobody past that point, and the operator
+/// should hear that the CA is near its end. A CA already expired by
+/// `not_before` signs nothing.
+fn cap_at_ca_expiry(
+    not_before: OffsetDateTime,
+    not_after: OffsetDateTime,
+    ca_not_after: Option<i64>,
+) -> Result<OffsetDateTime, SignerError> {
+    let Some(ca_end) = ca_not_after.and_then(|end| OffsetDateTime::from_unix_timestamp(end).ok())
+    else {
+        return Ok(not_after);
+    };
+    if ca_end <= not_before {
+        error!(event = "local_ca_expired", outcome = "failure", ca_not_after = %ca_end);
+        return Err(SignerError::Internal(format!(
+            "the CA certificate expired at {ca_end}; renew it before issuing again"
+        )));
+    }
+    if not_after > ca_end {
+        warn!(
+            event = "local_ca_leaf_capped_at_ca_expiry",
+            outcome = "advisory",
+            ca_not_after = %ca_end,
+            "the CA certificate expires before this leaf would; the leaf ends with it",
+        );
+        return Ok(ca_end);
+    }
+    Ok(not_after)
 }
 
 impl LocalCa {
@@ -422,9 +472,13 @@ impl LocalCa {
         let key_identifier = acme_proxy_core::cert::leaf_der_from_chain(&ca_pem)
             .ok()
             .and_then(|der| acme_proxy_core::cert::subject_key_identifier(&der));
+        let ca_not_after = acme_proxy_core::cert::leaf_der_from_chain(&ca_pem)
+            .ok()
+            .and_then(|der| acme_proxy_core::cert::not_after(&der));
         let issuer = Arc::new(issuer);
         Ok(Self {
             issuer: issuer.clone(),
+            ca_not_after,
             ca_pem,
             leaf_validity,
             leaf_policy,
@@ -666,6 +720,7 @@ impl SignerBackend for LocalCa {
         // profile's), narrowed by whatever the order asked for.
         let now = OffsetDateTime::now_utc();
         let (not_before, not_after) = clamp_leaf_validity(now, leaf_validity, request);
+        let not_after = cap_at_ca_expiry(not_before, not_after, self.ca_not_after)?;
         csr.params.not_before = not_before;
         csr.params.not_after = not_after;
 
@@ -1275,6 +1330,30 @@ mod tests {
             "backdating further than CLOCK_SKEW_ALLOWANCE is the CA's call, not the client's"
         );
 
+        // A `notAfter` less than the minimum lifetime away is set aside: the
+        // floor `leaf_validity` is held to holds for a request too.
+        for soon in [Duration::seconds(60), Duration::minutes(59)] {
+            let (_, end) = clamp_leaf_validity(
+                now,
+                ConfigDuration::from_days(90),
+                OrderRequest {
+                    not_after: Some((now + soon).unix_timestamp()),
+                    ..OrderRequest::default()
+                },
+            );
+            assert_eq!(end, default_end, "{soon}");
+        }
+        let hour_away = now + Duration::hours(1);
+        let (_, end) = clamp_leaf_validity(
+            now,
+            ConfigDuration::from_days(90),
+            OrderRequest {
+                not_after: Some(hour_away.unix_timestamp()),
+                ..OrderRequest::default()
+            },
+        );
+        assert_eq!(end.unix_timestamp(), hour_away.unix_timestamp());
+
         // An inverted request is discarded whole rather than signed.
         let (start, end) = clamp_leaf_validity(
             now,
@@ -1286,6 +1365,38 @@ mod tests {
             },
         );
         assert_eq!((start, end), (default_start, default_end));
+    }
+
+    /// A leaf never outlives its CA: one that would is cut at the CA's own
+    /// `notAfter`, one inside it is untouched, and a CA already expired
+    /// signs nothing. No CA expiry known leaves the leaf as it is.
+    #[test]
+    fn a_leaf_ends_no_later_than_its_ca() {
+        let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+        let start = now - CLOCK_SKEW_ALLOWANCE;
+        let end = now + Duration::days(90);
+        let ca_end = now + Duration::days(30);
+        assert_eq!(
+            cap_at_ca_expiry(start, end, Some(ca_end.unix_timestamp())).unwrap(),
+            ca_end
+        );
+        assert_eq!(
+            cap_at_ca_expiry(
+                start,
+                end,
+                Some((now + Duration::days(365)).unix_timestamp())
+            )
+            .unwrap(),
+            end
+        );
+        assert_eq!(cap_at_ca_expiry(start, end, None).unwrap(), end);
+        let expired = cap_at_ca_expiry(
+            start,
+            end,
+            Some((start - Duration::days(1)).unix_timestamp()),
+        )
+        .unwrap_err();
+        assert!(expired.to_string().contains("expired"), "{expired}");
     }
 
     /// The end-to-end half of the above: the window actually reaches the signed
