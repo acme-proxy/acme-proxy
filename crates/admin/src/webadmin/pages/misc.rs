@@ -124,6 +124,12 @@ pub async fn get_index(
     );
     context.insert("any_bypass".to_string(), Value::Bool(any_bypass));
     context.insert("endpoints".to_string(), Value::Array(endpoints));
+    let listeners = crate::admin::listeners::listener_certificates(&state.config, &state.database)
+        .await?
+        .iter()
+        .map(crate::admin::listeners::render_listener_certificate_json)
+        .collect();
+    context.insert("listeners".to_string(), Value::Array(listeners));
 
     // The overview is a whole page or nothing: there is no fragment of it worth
     // swapping on its own.

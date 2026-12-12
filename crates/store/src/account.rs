@@ -579,6 +579,25 @@ impl Account {
         Ok(())
     }
 
+    /// The accounts the listeners order their certificates from `endpoint`
+    /// through (`listener` set), oldest first. A boolean bind, as
+    /// [`Account::mark_listener`] writes it.
+    pub async fn find_listeners(
+        endpoint: &str,
+        database: &Database,
+    ) -> Result<Vec<Account>, sqlx::Error> {
+        let rows = crate::sql::query(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM accounts WHERE endpoint = ? AND listener = ? ORDER BY created_at, id;"
+        ))
+        .bind(endpoint)
+        .bind(true)
+        .fetch_all(database)
+        .await?;
+        rows.into_iter().map(Account::from_row).collect()
+    }
+
     /// Looks an account up by id across **every** endpoint — for the admin CLI,
     /// where an operator holds an id and not necessarily the endpoint it came
     /// from. Ids are UUIDs, so this is unambiguous.
@@ -961,6 +980,36 @@ mod tests {
     /// `created_*` mean "where this account was registered from" and must not
     /// be rewritten by a later `newAccount` for the same key; `last_seen_*`
     /// are what move.
+    /// Only the marked accounts, only on the endpoint asked, oldest first.
+    #[tokio::test]
+    async fn find_listeners_lists_the_marked_accounts_of_one_endpoint() {
+        let db = Database::connect_for_test().await.unwrap();
+        let client = ClientContext::default();
+        let (mut first, _) = Account::find_or_create("le", b"k1", vec![], &client, &db)
+            .await
+            .unwrap();
+        let (_, _) = Account::find_or_create("le", b"k2", vec![], &client, &db)
+            .await
+            .unwrap();
+        let (mut other, _) = Account::find_or_create("internal", b"k3", vec![], &client, &db)
+            .await
+            .unwrap();
+        first.mark_listener(&db).await.unwrap();
+        other.mark_listener(&db).await.unwrap();
+
+        let listeners = Account::find_listeners("le", &db).await.unwrap();
+        assert_eq!(
+            listeners.iter().map(|a| a.id).collect::<Vec<_>>(),
+            vec![first.id]
+        );
+        assert!(
+            Account::find_listeners("none", &db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn creation_stamps_the_address_once_and_touch_moves_only_the_last_seen_columns() {
         let db = Database::connect_for_test().await.unwrap();

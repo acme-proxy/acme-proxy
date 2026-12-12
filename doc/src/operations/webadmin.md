@@ -239,7 +239,7 @@ it that needs a session bounces to `/ui/login`.
 
 | Page | What is on it |
 |---|---|
-| `/ui/` | What needs attention — failed jobs, certificates expiring within seven days that nothing has replaced, refusals in the last day, and any endpoint bypassing validation — each linking to its list; then totals for accounts, orders, EAB credentials and nonces, and the mounted endpoints |
+| `/ui/` | What needs attention — failed jobs, certificates expiring within seven days that nothing has replaced, refusals in the last day, and any endpoint bypassing validation — each linking to its list; then totals for accounts, orders, EAB credentials and nonces, the listener certificates issued by an endpoint, and the mounted endpoints |
 | `/ui/accounts` | Every account, filterable by endpoint and EAB credential, listed with the address its key was last seen from; a detail page carries both recorded addresses, the contact editor, deactivate and delete |
 | `/ui/orders` | Every order, filterable by endpoint, status, account, identifier (exact or substring) and certificate serial; a detail page shows the authorizations and challenges, offers the issued chain for download, and revokes or deletes |
 | `/ui/eab` | Credentials, paged; minting (the secret is shown **once**); a detail page counts the accounts it registered, links to them, and revokes or deletes — keeping, deactivating or deleting those accounts |

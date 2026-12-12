@@ -1574,6 +1574,48 @@ async fn the_overview_leads_with_what_needs_attention() {
     );
 }
 
+/// A listener whose certificate comes from an endpoint gets a row on the
+/// overview: its names, the serial served, linked to its order. Without one
+/// the section is absent.
+#[tokio::test]
+async fn the_overview_shows_the_listener_certificates() {
+    use acme_proxy_store::testutil::{account_seen_from, issued_order};
+
+    let (app, _database, session) = test_admin_app_logged_in(admin_config()).await;
+    let body = html_body(admin_page(&app, "/ui/", Some(&session), false).await).await;
+    assert!(!body.contains("Listener certificates"), "{body}");
+
+    let mut config = admin_config();
+    config.server.tls.acme.endpoint = "default".into();
+    config.server.tls.acme.identifiers = vec!["listener.example.test".into()];
+    let (app, database, session) = test_admin_app_logged_in(config).await;
+    let mut account = account_seen_from(b"listener", &Default::default(), &database).await;
+    account.mark_listener(&database).await.unwrap();
+    let order = issued_order(
+        &database,
+        "default",
+        account.id,
+        &["listener.example.test"],
+        1,
+    )
+    .await;
+
+    let body = html_body(admin_page(&app, "/ui/", Some(&session), false).await).await;
+    assert!(body.contains("<h2>Listener certificates</h2>"), "{body}");
+    assert!(
+        body.contains("<code>listener.example.test</code>"),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!(
+            r#"<a href="/ui/orders/{}"><code>{}</code></a>"#,
+            order.id,
+            order.cert_serial.unwrap()
+        )),
+        "{body}"
+    );
+}
+
 /// The tile counts what nobody has renewed: a certificate inside the week
 /// that a later one already covers needs nobody, and with short-lived
 /// certificates that is nearly every one.

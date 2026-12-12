@@ -213,6 +213,59 @@ pub fn normalize_dns_name(value: &str) -> String {
     trimmed.to_ascii_lowercase()
 }
 
+/// Why a `[*.tls.acme]` section names no certificate that could be issued.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ListenerNamesError {
+    #[error("{0} is not a URL: {1}")]
+    NotAUrl(String, String),
+    #[error("the base URL {0} names an IP address, which is not issued")]
+    BaseUrlIsAnIp(String),
+    #[error("the base URL {0} has no host")]
+    NoHost(String),
+    #[error("identifiers names the IP address {0}: only DNS names are issued")]
+    IpIdentifier(String),
+}
+
+/// The DNS names a listener's certificate from an endpoint is for:
+/// `identifiers` when set, else the host of the listener's `base_url`;
+/// normalised, sorted and deduplicated.
+///
+/// Here rather than beside the renewal loop (`acme_proxy_server`) because the
+/// web admin needs the same answer to find a listener's orders, and is below
+/// that crate.
+///
+/// # Errors
+///
+/// A base URL that does not parse, has no host or names an IP address when
+/// `identifiers` is empty; an IP address among `identifiers`.
+pub fn listener_identifiers(
+    identifiers: &[String],
+    base_url: &str,
+) -> Result<Vec<String>, ListenerNamesError> {
+    let names: Vec<String> = if identifiers.is_empty() {
+        let url = url::Url::parse(base_url).map_err(|error| {
+            ListenerNamesError::NotAUrl(base_url.to_string(), error.to_string())
+        })?;
+        match url.host() {
+            Some(url::Host::Domain(name)) => vec![name.to_string()],
+            Some(_) => return Err(ListenerNamesError::BaseUrlIsAnIp(base_url.to_string())),
+            None => return Err(ListenerNamesError::NoHost(base_url.to_string())),
+        }
+    } else {
+        identifiers.to_vec()
+    };
+    let mut names: Vec<String> = names.iter().map(|name| normalize_dns_name(name)).collect();
+    names.sort();
+    names.dedup();
+    if let Some(ip) = names
+        .iter()
+        .find(|name| name.parse::<std::net::IpAddr>().is_ok())
+    {
+        return Err(ListenerNamesError::IpIdentifier(ip.clone()));
+    }
+    Ok(names)
+}
+
 /// Whether an identifier names every host under a domain (RFC 8555 §7.1.3).
 #[must_use]
 pub fn is_wildcard(value: &str) -> bool {

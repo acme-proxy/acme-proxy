@@ -45,14 +45,15 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
-use url::{Host, Url};
 
 use acme_proxy_core::config::{Config, EndpointConfig, ListenerAcmeConfig};
 use acme_proxy_core::identifier::Identifier;
 use acme_proxy_jobs::jobs::JobQueue;
 use acme_proxy_net::tls::{self, ServedCertificate};
 use acme_proxy_protocol::acme::listener::{listener_account, submit_listener_order};
-use acme_proxy_protocol::acme::rules::normalize_dns_name;
+use acme_proxy_protocol::acme::rules::{
+    ListenerNamesError, listener_identifiers, normalize_dns_name,
+};
 use acme_proxy_protocol::endpoint::Endpoint;
 use acme_proxy_protocol::handlers::renewal_info::calculate_suggested_window;
 use acme_proxy_store::db::Database;
@@ -167,22 +168,10 @@ pub fn managed(config: &Config, listener: Listener) -> anyhow::Result<Option<Man
              the section above it, or remove {section}"
         );
     }
-    let names: Vec<String> = match acme.identifiers.is_empty() {
-        false => acme.identifiers.clone(),
-        true => vec![
-            base_url_host(base_url)
-                .map_err(|error| anyhow::anyhow!("{section}.identifiers is empty and {error}"))?,
-        ],
-    };
-    let mut names: Vec<String> = names.iter().map(|name| normalize_dns_name(name)).collect();
-    names.sort();
-    names.dedup();
-    if let Some(ip) = names
-        .iter()
-        .find(|name| name.parse::<std::net::IpAddr>().is_ok())
-    {
-        anyhow::bail!("{section}.identifiers names the IP address {ip}: only DNS names are issued");
-    }
+    let names = listener_identifiers(&acme.identifiers, base_url).map_err(|error| match error {
+        ListenerNamesError::IpIdentifier(_) => anyhow::anyhow!("{section}.{error}"),
+        other => anyhow::anyhow!("{section}.identifiers is empty and {other}"),
+    })?;
     // Also the pace of a retry after a refused order, so a zero would spin on
     // the files and the database and place an order every couple of seconds.
     if acme.check_interval.as_std() < MIN_CHECK_INTERVAL {
@@ -201,19 +190,6 @@ pub fn managed(config: &Config, listener: Listener) -> anyhow::Result<Option<Man
         profile: (!acme.profile.is_empty()).then(|| acme.profile.clone()),
         check_interval: acme.check_interval.as_std(),
     }))
-}
-
-/// The host of a base URL, as a DNS name.
-fn base_url_host(base_url: &str) -> anyhow::Result<String> {
-    let url = Url::parse(base_url)
-        .map_err(|error| anyhow::anyhow!("{base_url} is not a URL: {error}"))?;
-    match url.host() {
-        Some(Host::Domain(name)) => Ok(name.to_string()),
-        Some(_) => {
-            anyhow::bail!("the base URL {base_url} names an IP address, which is not issued")
-        }
-        None => anyhow::bail!("the base URL {base_url} has no host"),
-    }
 }
 
 /// Refuses a `[*.tls.acme]` section that cannot work, at startup and on every

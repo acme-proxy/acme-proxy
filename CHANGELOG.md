@@ -163,6 +163,10 @@ migrated configuration before restarting.
   (each a link that filters on it) and field, `GET /api/orders` takes
   `profile=`, and `order list` takes `--profile` (refused with
   `--expiring-in`, by name).
+- **The overview lists the listener certificates** a `[server.tls.acme]` or
+  `[admin.tls.acme]` section manages: names, the serial served, its expiry,
+  when renewal starts and the last failed order, read from the database so any
+  role's panel shows it.
 - **`certificate_issued` names its ACME profile and expiry**: `profile` and
   `not_after` (RFC 3339) in every notification's payload and template, shown
   in the default mail and webhook text when set.
