@@ -26,7 +26,7 @@ pub struct FilterConfig {
     /// Which `[filter.rule.<name>]` entries to evaluate, and in what order.
     ///
     /// Empty is the default and means no filtering at all. An array rather
-    /// than a map because order *is* the policy: first match wins, so a
+    /// than a map because order *is* the policy: first match wins, so an
     /// endpoint overriding this means to replace the sequence, which is exactly
     /// what wholesale array inheritance does.
     #[serde(deserialize_with = "string_list")]

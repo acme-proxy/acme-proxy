@@ -763,7 +763,7 @@ impl NotifyDispatcher {
         }
     }
 
-    /// A dispatcher with no backends — every `dispatch` is a no-op. The shape a
+    /// A dispatcher with no backends — every `dispatch` is a no-op. The shape an
     /// endpoint with an empty `notify.enabled` gets, and what tests that do not
     /// care about notifications want.
     #[must_use]
@@ -890,6 +890,7 @@ pub fn from_config(
     outbound: acme_proxy_net::http_client::Outbound,
     jobs: &JobQueue,
 ) -> anyhow::Result<Arc<NotifyDispatcher>> {
+    refuse_renamed_templates(&cfg.template_dir)?;
     // Built once and shared: both templating backends render from the same
     // `template_dir` override, and `Environment` is cheap to clone (it holds
     // an `Arc`-like handle to its loader internally) but not to construct.
@@ -1170,6 +1171,59 @@ static EMBEDDED_TEMPLATES: LazyLock<HashMap<&'static str, &'static str>> = LazyL
 /// default.
 pub(crate) fn build_environment(template_dir: &str) -> minijinja::Environment<'static> {
     acme_proxy_core::templating::loader_env(template_dir, &EMBEDDED_TEMPLATES)
+}
+
+/// The override files named after the `profile_mounted` hook, renamed
+/// `endpoint_mounted` in 0.8, each with the name it must now carry.
+const RENAMED_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "email/profile_mounted.subject.j2",
+        "email/endpoint_mounted.subject.j2",
+    ),
+    (
+        "email/profile_mounted.body.j2",
+        "email/endpoint_mounted.body.j2",
+    ),
+    ("webhook/profile_mounted.j2", "webhook/endpoint_mounted.j2"),
+];
+
+/// Refuses a `template_dir` still written for the names 0.8 retired, at
+/// startup rather than at delivery.
+///
+/// Both mistakes would otherwise fail silently: a `profile_mounted` file is
+/// never looked up (the embedded `endpoint_mounted` default is sent in its
+/// place), and `{{ profile }}` renders as an empty string, since minijinja
+/// treats an unknown variable as undefined rather than as an error. The
+/// variable is now `endpoint`; no notify event carries a `profile`.
+fn refuse_renamed_templates(template_dir: &str) -> anyhow::Result<()> {
+    if template_dir.is_empty() {
+        return Ok(());
+    }
+    let dir = std::path::Path::new(template_dir);
+    for (old, new) in RENAMED_TEMPLATES {
+        anyhow::ensure!(
+            !dir.join(old).exists(),
+            "notify.template_dir: `{old}` was renamed `{new}` with the `profile_mounted` \
+             hook; rename the file, or it is never used"
+        );
+    }
+    let env = build_environment(template_dir);
+    let mut names: Vec<&str> = EMBEDDED_TEMPLATES.keys().copied().collect();
+    names.sort_unstable();
+    for name in names {
+        if !dir.join(name).is_file() {
+            continue;
+        }
+        let template = env.get_template(name).map_err(|error| {
+            anyhow::anyhow!("notify.template_dir: `{name}` does not compile: {error}")
+        })?;
+        anyhow::ensure!(
+            !template.undeclared_variables(false).contains("profile"),
+            "notify.template_dir: `{name}` uses `profile`, which was renamed `endpoint` \
+             in every notification and would render empty"
+        );
+    }
+    Ok(())
 }
 
 /// The names of every embedded notify template.
@@ -2431,6 +2485,71 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(rendered.contains("default"));
+    }
+
+    /// An override still written for 0.7's names is refused at startup: a
+    /// `profile_mounted` file would never be read, and `{{ profile }}` would
+    /// render empty. A broken override is refused too, rather than failing
+    /// every delivery; an override using `endpoint` passes.
+    #[test]
+    fn a_template_dir_written_for_retired_names_is_refused() {
+        let cases = [
+            (
+                "webhook/profile_mounted.j2",
+                "x",
+                "`webhook/endpoint_mounted.j2`",
+            ),
+            (
+                "email/certificate_issued.body.j2",
+                "Issued on {{ profile }}",
+                "uses `profile`",
+            ),
+            (
+                "email/account_created.body.j2",
+                "{{ unclosed",
+                "does not compile",
+            ),
+        ];
+        for (file, body, expected) in cases {
+            let dir = acme_proxy_core::testutil::TempDir::new("notify-renamed");
+            std::fs::create_dir_all(dir.join("email")).unwrap();
+            std::fs::create_dir_all(dir.join("webhook")).unwrap();
+            std::fs::write(dir.join(file), body).unwrap();
+            let error = refuse_renamed_templates(dir.path().to_str().unwrap())
+                .expect_err("the template dir must be refused")
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(error.contains(file), "{error}");
+        }
+
+        let dir = acme_proxy_core::testutil::TempDir::new("notify-renamed-ok");
+        std::fs::create_dir_all(dir.join("email")).unwrap();
+        std::fs::write(
+            dir.join("email/certificate_issued.body.j2"),
+            "{% set profile = endpoint %}Issued on {{ profile }}",
+        )
+        .unwrap();
+        refuse_renamed_templates(dir.path().to_str().unwrap()).expect("endpoint is fine");
+        refuse_renamed_templates("").expect("no template_dir, nothing to check");
+    }
+
+    /// A notify template renders client-supplied text as written, through the
+    /// environment the dispatcher builds: HTML-escaping it would corrupt every
+    /// email body and webhook payload. The page side of this pair is
+    /// `webadmin::pages::templates`' `auto_escaping_is_on_for_pages_and_off_for_notify`.
+    #[test]
+    fn a_notify_override_is_not_html_escaped() {
+        let dir = acme_proxy_core::testutil::TempDir::new("notify-escape");
+        std::fs::create_dir_all(dir.join("email")).unwrap();
+        std::fs::write(dir.join("email/endpoint_mounted.body.j2"), "{{ endpoint }}").unwrap();
+        let env = build_environment(dir.path().to_str().unwrap());
+        let rendered = render(
+            &env,
+            "email/endpoint_mounted.body.j2",
+            &endpoint_mounted("<script>alert(1)</script>"),
+        )
+        .unwrap();
+        assert_eq!(rendered, "<script>alert(1)</script>");
     }
 
     /// A template that is not there will not be there next time either, so the

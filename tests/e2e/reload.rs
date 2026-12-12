@@ -174,7 +174,7 @@ async fn test_reload_on_sighup_twice() {
 /// answerable, so both the refusal and the untouched generation are asserted.
 #[tokio::test]
 #[ignore]
-async fn test_a_endpoint_mounts_and_a_frozen_key_is_refused() {
+async fn test_an_endpoint_mounts_and_a_frozen_key_is_refused() {
     let lab = Lab::new(vec![]).await;
 
     let extra = format!("{}/endpoint/extra/directory", base(&lab));

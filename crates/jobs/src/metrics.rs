@@ -633,7 +633,7 @@ mod tests {
     /// The nested-router split, which is what keeps `route` comparable across
     /// endpoints instead of one series per endpoint per route.
     #[test]
-    fn a_matched_path_splits_into_a_endpoint_and_a_route() {
+    fn a_matched_path_splits_into_an_endpoint_and_a_route() {
         for (matched, expected) in [
             (Some("/endpoint/le/order/{id}"), ("le", "/order/{id}")),
             (Some("/endpoint/staging/newOrder"), ("staging", "/newOrder")),

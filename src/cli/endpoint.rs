@@ -200,6 +200,42 @@ mod tests {
         Arc::new(config)
     }
 
+    /// A listing filtered on an endpoint this configuration does not mount is
+    /// answered (rows outlive their endpoint) with a note naming the ones it
+    /// does; a mounted endpoint, no filter, or another command, gets none.
+    #[test]
+    fn a_listing_filtered_on_an_unmounted_endpoint_is_noted() {
+        use clap::Parser;
+        let config = config_from("[endpoints.le]\n[endpoints.internal]\n");
+        let note = |argv: &[&str]| {
+            let cli = crate::cli::Cli::try_parse_from(argv).expect("the command line must parse");
+            crate::cli::unmounted_filter_note(cli.command.as_ref().unwrap(), &config)
+        };
+        for argv in [
+            &["acme-proxy", "account", "list", "--endpoint", "typo"][..],
+            &["acme-proxy", "order", "list", "--endpoint", "typo"],
+            &["acme-proxy", "audit", "list", "--endpoint", "typo"],
+            &[
+                "acme-proxy",
+                "upstream",
+                "order",
+                "list",
+                "--endpoint",
+                "typo",
+            ],
+        ] {
+            let note = note(argv).unwrap_or_else(|| panic!("{argv:?} must be noted"));
+            assert!(note.contains("`typo`"), "{note}");
+            assert!(note.contains("internal, le"), "{note}");
+        }
+        assert_eq!(
+            note(&["acme-proxy", "order", "list", "--endpoint", "le"]),
+            None
+        );
+        assert_eq!(note(&["acme-proxy", "order", "list"]), None);
+        assert_eq!(note(&["acme-proxy", "endpoint", "list"]), None);
+    }
+
     /// Name-sorted, `enabled = false` absent, and each summary carrying the
     /// endpoint's *own* merged sections rather than the global ones.
     #[test]
@@ -250,7 +286,7 @@ mod tests {
     /// refuses it, and this command is meant to surface exactly the startup
     /// refusals `serve` would hit.
     #[tokio::test]
-    async fn both_shapes_render_and_a_endpointless_configuration_is_refused() {
+    async fn both_shapes_render_and_an_endpointless_configuration_is_refused() {
         let config = config_from("[endpoints.default]\n");
         let database = Arc::new(Database::connect_in_memory().await.unwrap());
         for json in [false, true] {

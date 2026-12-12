@@ -218,7 +218,7 @@ pub(crate) async fn apply_revoke_order(
     id: &str,
     reason: Option<u32>,
 ) -> Result<Revoked, AdminError> {
-    // Resolve the endpoint before doing anything: an order belonging to a
+    // Resolve the endpoint before doing anything: an order belonging to an
     // endpoint this process no longer mounts cannot be revoked here, and saying
     // so plainly beats revoking against whatever backend happened to be first.
     let endpoint = resolve_order_endpoint(state, id).await?;

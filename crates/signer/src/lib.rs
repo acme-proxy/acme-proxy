@@ -1071,7 +1071,7 @@ mod tests {
     /// Between them these are "mount an endpoint without a restart", which was
     /// the visible half of the whole freeze.
     #[tokio::test]
-    async fn mounting_and_unmounting_a_endpoint_adds_and_drops_its_backend() {
+    async fn mounting_and_unmounting_an_endpoint_adds_and_drops_its_backend() {
         let (first_cfg, _first_dir) = config("local_ca");
         let (second_cfg, _second_dir) = config("local_ca");
 
