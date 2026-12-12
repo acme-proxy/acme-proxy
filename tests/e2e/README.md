@@ -48,12 +48,14 @@ cargo nextest run -E 'binary(e2e)' --run-ignored all   # every scenario
 cargo test --test e2e -- --ignored                      # or plain cargo test
 ```
 
-Every test in this suite is `#[ignore]`d, so a plain `cargo nextest run`/
+Every scenario in this suite is `#[ignore]`d (the guards in `images.rs`,
+which start no container, are the exception), so a plain `cargo nextest run`/
 `cargo test` skips all of them — `-E 'binary(e2e)' --run-ignored all` (or
 `--test e2e -- --ignored` with plain `cargo test`) is required to actually
-run them. CI runs a subset, and only nightly (the `e2e` job in
-`.github/workflows/ci.yml`, `if: github.event_name == 'schedule'`, whose
-comment lists which); everything else here is a manual check.
+run them. CI runs every scenario nightly (the `e2e` job in
+`.github/workflows/ci.yml`) and on a manual run:
+`gh workflow run ci.yml --ref <branch>` proves a change to this directory
+before it merges.
 
 The first run of any test builds ten images (`bind-e2e`,
 `acme-proxy-base-e2e`, `acme-proxy-e2e`, `netbox-mock-e2e`, `phpipam-mock-e2e`,
@@ -282,15 +284,43 @@ the same Go tarball.
   that a refusing script fails the order with its own words, that a publish
   failing part-way through an order retracts every record (the refused one
   included), and that a script past `script.timeout` is killed and its
-  publish retracted. A sibling scenario runs `rfc2136` with its TSIG secret
-  read from `tsig_key_secret_file`.
+  publish retracted, and that an attempt cut short by its budget
+  (`poll_timeout`) mid-publish has its records retracted by the drop. Two
+  sibling scenarios run `rfc2136` with its TSIG secret read from
+  `tsig_key_secret_file`: the right secret signs, a wrong one is refused by
+  the nameserver and nothing is published. The secret is `LAB_TSIG_SECRET` in
+  `common.rs`, which `images.rs` checks against `bind/named.conf`.
   `nsupdate` is why `acme-proxy-e2e` is built from `proxy.Containerfile`, the
   binary of `acme-proxy-base-e2e` (the published image) on the same runtime
   plus `bind9-dnsutils`: a script hook runs inside the server's container, and
   the released image carries no DNS tooling.
-- **`ari.rs`** — `GET /renewalInfo/{certID}` (RFC 9773): a real certificate
-  is issued, its serial extracted with `openssl`, and the resulting ARI URL
-  is checked for a `suggestedWindow`.
+- **`ari.rs`** — `GET /renewalInfo/{certID}` (RFC 9773): a real six-hour
+  certificate is issued, its serial extracted with `openssl`, and the
+  resulting ARI URL is checked for a `suggestedWindow` and a `Retry-After`
+  that follows the certificate's own window rather than the six-hour cap. A
+  second scenario renews with lego, which sends `replaces`: the claim is
+  accepted and the expiry listing hides the superseded original.
+- **`acme_profiles.rs`** — ACME profiles through certbot's
+  `--required-profile`: a `local_ca` offering two (the directory lists them,
+  the leaf has the named profile's lifetime, none named gets the default,
+  an unoffered one is refused with `invalidProfile`), a relay relaying its
+  upstream's profiles, and a relay forcing one.
+- **`listener_cert.rs`** — `[server.tls.acme]`: the listener starts
+  self-signed, orders its certificate from its own endpoint and swaps it in
+  on the live socket; revoking that order makes the next check (one minute)
+  renew by itself. About 80 seconds, most of it that check interval.
+- **`reload.rs`** — besides the two-`SIGHUP` and frozen-key scenarios, the
+  `config.d/` drop-ins: read in file-name order on every reload, and an
+  endpoint declared in one is unmounted when that file goes.
+- **`roles.rs`** — the split deployment of `compose_roles.md`: PostgreSQL,
+  `init` once, then `worker`, `acme` and `admin` in their own containers over
+  named volumes (the CA key on the worker's alone). certbot talks to `acme`,
+  the worker signs, the admin CLI reads the order back. Builds its own
+  containers rather than a `Lab`, and removes its volumes when it ends.
+- **`images.rs`** — no containers, so it runs in the ordinary suite: the lab
+  image's runtime stage (`proxy.Containerfile`) restates the root
+  `Containerfile`'s (base, user, directories, entry point; the lab may only
+  add packages), and the lab's TSIG secret is the one BIND holds.
 
 ## admin_sso.rs: Dex over OpenLDAP
 
@@ -396,6 +426,15 @@ was never affected, since both cases already mapped to the same
 `ChallengeError::Dns` there.
 
 ## Known gaps / follow-up (not in this pass)
+
+- **A listener certificate's renewal at the end of its lifetime.** The
+  shortest leaf a CA signs is an hour and the renewal window is its last
+  third, so `listener_cert.rs` triggers the renewal by revoking instead. The
+  window arithmetic is unit-tested.
+- **Roles over PostgreSQL with several instances per role** (HA): `roles.rs`
+  runs one of each.
+- **`[admin.tls.acme]`**, the web admin listener's own certificate from an
+  endpoint, is the same code as `[server.tls.acme]` and is not run here.
 
 - **`server.tls.enabled`** as a feature in its own right (independent of
   what `tls_alpn_01.rs` needs to make lego work) isn't exercised here.

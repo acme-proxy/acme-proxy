@@ -15,6 +15,10 @@ on:
   # `test` skips it, having nothing to say without a change to test.
   schedule:
     - cron: "17 6 * * *"
+  # A manual run is the whole pipeline plus the e2e lab, which otherwise runs
+  # only nightly: how a change to `tests/e2e/` is proven before it merges
+  # (`gh workflow run ci.yml --ref <branch>`). `image` still needs a push.
+  workflow_dispatch:
 
 # Least privilege: nothing in this workflow writes to the repository. The
 # `image` job widens only its own grant, to publish.
@@ -470,27 +474,20 @@ jobs:
   # DNS server plus three client containers per scenario, which is minutes, not
   # seconds.
   #
-  # A subset, but no longer only the three challenge types. **A scenario CI does
-  # not run rots**, and that is not hypothetical here: `tests/e2e/reload.rs`
-  # asserted the *opposite* of the intended behaviour after the signer freeze
-  # was lifted and stayed green, because nothing ran it.
-  # So the filter now also carries the scenarios that assert behaviour the unit
-  # suite structurally cannot reach — SIGHUP against a live process
-  # (`reload`), a real upstream ACME CA (`relay_signer`), the filter chain
-  # against real NetBox and phpIPAM containers (`filters`), and the web admin's
-  # single sign-on against a real Dex and a real OpenLDAP (`admin_sso`: one
-  # OpenID Connect and one LDAP scenario of its five).
-  #
-  # Still a filter rather than `binary(e2e)` only because the runtime of the
-  # remaining scenarios (six `certbot`/`acme_sh` client scenarios, `eab`,
-  # `key_change`, `ari`, `endpoints`, `custom_signer`, `admin_cli`) has not been
-  # measured against this job's budget. Widening it further is the right
-  # direction; raise `timeout-minutes` with it.
+  # Every scenario, not a subset. **A scenario CI does not run rots**, and that
+  # is not hypothetical here: `tests/e2e/reload.rs` asserted the *opposite* of
+  # the intended behaviour after the signer freeze was lifted and stayed green,
+  # because nothing ran it. The subset this job used to carry was kept only
+  # because the rest had not been measured: the whole lab (59 scenarios) takes
+  # about 100 s on warm images on a developer machine, the slowest scenario
+  # (`listener_cert`) about 80 s on its own. The budget is the cold image
+  # build — ten images, one of them the release build of the server — plus
+  # that on a smaller runner.
   e2e:
     name: End-to-end (real ACME clients)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    if: github.event_name == 'schedule'
+    timeout-minutes: 90
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -513,11 +510,8 @@ jobs:
       # A filter expression, not a positional argument: nextest's positional
       # filter matches test *names*, and none of these contain "e2e", so
       # `cargo nextest run e2e` silently matches nothing and exits 0.
-      - name: Run the challenge scenarios
-        run: >
-          cargo nextest run --locked
-          -E 'binary(e2e) and (test(/^(http_01|dns_01|tls_alpn_01|reload|relay_signer|filters)::/) or test(/^admin_sso::(oidc_login_provisions_and_maps_roles|ldap_starttls_and_ldaps_logins_map_groups)$/))'
-          --run-ignored all
+      - name: Run the lab
+        run: cargo nextest run --locked -E 'binary(e2e)' --run-ignored all
 
   # Publishes `edge` once every job above has passed on a push to `main`, by
   # calling the release workflow, which owns the build, the index and the

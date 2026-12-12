@@ -17,7 +17,6 @@ async fn test_endpoints_order() {
             "ACME_PROXY_ENDPOINTS__SECOND__SIGNER__LOCAL_CA__CRL_PATH",
             "/tmp/second_ca.crl",
         ),
-        ("ACME_PROXY_ENDPOINTS__SECOND__SIGNER__TYPE", "local_ca"),
     ])
     .await;
 

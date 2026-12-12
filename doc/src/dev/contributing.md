@@ -94,8 +94,10 @@ Four more jobs check what the ones above cannot:
   `roles` and `reload` against a real PostgreSQL server, with
   `ACME_PROXY_REQUIRE_POSTGRES=1` so a skipped test is a failure. It is separate
   from the coverage job for `hsm`'s reason.
-- **`e2e`** runs nightly, not on a push: a subset of the container lab in
-  `tests/e2e/`, with real certbot, acme.sh and lego clients.
+- **`e2e`** runs nightly, not on a push: the whole container lab in
+  `tests/e2e/`, with real certbot, acme.sh and lego clients. A manual run
+  (`gh workflow run ci.yml --ref <branch>`) runs it too, which is how a
+  change to the lab is proven before it merges.
 
 The `sbom` job additionally regenerates `sbom.cdx.json` and fails if it differs
 from the commit — see [Changing dependencies](#changing-dependencies).

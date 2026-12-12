@@ -66,12 +66,15 @@ before adding a case, and put a new case in the suite whose header claims it.
 containers. Everything about it — running, design, what each scenario proves,
 known gaps — is in `tests/e2e/README.md`. The traps:
 
-- Every test is `#[ignore]`d. Run with
+- Every scenario is `#[ignore]`d (only `images.rs`, which starts no
+  container, runs in the ordinary suite). Run with
   `cargo nextest run -E 'binary(e2e)' --run-ignored all`; a bare
   `cargo nextest run e2e` matches **nothing** and says `0 tests run`, not an
   error.
-- CI runs only a subset, nightly. A scenario nothing runs rots: a behaviour
-  change lands green and the scenario keeps asserting the old one.
+- CI runs the whole lab nightly, not on a push or a PR, so a behaviour change
+  lands green and a scenario asserting the old one fails the next night.
+  Prove a change to the lab with a manual run
+  (`gh workflow run ci.yml --ref <branch>`).
 - Every `certbot renew` needs `--no-random-sleep-on-renew`, or it sleeps up to
   eight minutes.
 - A file the image build needs gets a `!` line in the root `.dockerignore`,

@@ -388,8 +388,9 @@ impl Lab {
         }
 
         for (target, data) in files {
+            let mode = file_mode(&data);
             proxy_image =
-                proxy_image.with_copy_to(CopyTargetOptions::new(target).with_mode(0o755), data);
+                proxy_image.with_copy_to(CopyTargetOptions::new(target).with_mode(mode), data);
         }
 
         let proxy = proxy_image.start().await.expect("Failed to start proxy");
@@ -472,7 +473,7 @@ impl Lab {
         // doesn't interpret -e the way bash/BusyBox ash do, so nsupdate would
         // read a literal "-e ..." as its first command instead of the intended
         // "server ...". printf's format string always interprets \n, portably.
-        let tsig = "-y hmac-sha256:tsig-key.:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let tsig = format!("-y hmac-sha256:tsig-key.:{LAB_TSIG_SECRET}");
         let script = format!(
             "printf 'server 127.0.0.1\\nupdate add {} 60 A {}\\nsend\\n' | nsupdate {}",
             host, ip, tsig
@@ -506,7 +507,7 @@ impl Lab {
 
     /// Publishes `name CNAME target` (both absolute) through the lab's TSIG key.
     pub async fn dns_add_cname(&self, name: &str, target: &str) {
-        let tsig = "-y hmac-sha256:tsig-key.:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let tsig = format!("-y hmac-sha256:tsig-key.:{LAB_TSIG_SECRET}");
         let script = format!(
             "printf 'server 127.0.0.1\\nupdate add {} 60 CNAME {}\\nsend\\n' | nsupdate {}",
             name, target, tsig
@@ -529,7 +530,7 @@ impl Lab {
 
         self.dns_add_zone(&rev_zone).await;
 
-        let tsig = "-y hmac-sha256:tsig-key.:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let tsig = format!("-y hmac-sha256:tsig-key.:{LAB_TSIG_SECRET}");
         let update_script = format!(
             "printf 'server 127.0.0.1\\nupdate add {} 60 PTR {}\\nsend\\n' | nsupdate {}",
             ptr_record, host, tsig
@@ -622,4 +623,102 @@ impl Drop for Lab {
             .args(["network", "rm", "-f", &self.network])
             .status();
     }
+}
+
+/// The mode a file copied into the proxy container gets: `0755` for a script
+/// (it starts with `#!` and the server executes it), `0644` for anything else.
+///
+/// Not `0600` for a secret, which is what a deployment should use: the copy
+/// API writes every file owned by root and cannot set an owner, and the server
+/// runs as uid 1000, so a `0600` file would be unreadable to it. A secret here
+/// is therefore readable by others, and the server says so
+/// (`server_secret_file_permissive`), which is the warning working as meant.
+pub fn file_mode(data: &[u8]) -> u32 {
+    if data.starts_with(b"#!") {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+/// The lab's one TSIG secret, in standard base64: the key `tsig-key.` BIND
+/// accepts updates under (`bind/named.conf`, which must spell the same value).
+/// The relay's `rfc2136` provider, the `script` provider's `nsupdate` and the
+/// clients' own RFC 2136 plugins all sign with it.
+pub const LAB_TSIG_SECRET: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Registers with certbot and orders `domains`; `(success, stdout, stderr)`.
+pub async fn certbot_order(lab: &Lab, domains: &[&str]) -> (bool, String, String) {
+    certbot_order_with(lab, domains, "").await
+}
+
+/// [`certbot_order`] with `extra` appended to `certbot certonly`'s flags.
+/// The certificate lands in `/tmp/certbot/config/live/<first domain>/`.
+pub async fn certbot_order_with(
+    lab: &Lab,
+    domains: &[&str],
+    extra: &str,
+) -> (bool, String, String) {
+    let domains: String = domains.iter().map(|d| format!(" --domains {d}")).collect();
+    let script = format!(
+        r#"
+        set -e
+        mkdir -p /tmp/webroot
+        test -d /tmp/certbot/config/accounts || certbot register \
+            --agree-tos --email test@example.com \
+            --server {0} \
+            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
+            --non-interactive
+        certbot certonly {1} {2} \
+            --server {0} \
+            --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
+            --non-interactive \
+            --webroot --webroot-path /tmp/webroot
+    "#,
+        lab.proxy_url, domains, extra
+    );
+    lab.exec_in_with_output(&lab.certbot, &script).await
+}
+
+/// Panics with every log that could explain why certbot did not get its
+/// certificate.
+pub async fn require_issued(lab: &Lab, (success, out, err): (bool, String, String)) {
+    if !success {
+        println!("Certbot Stdout:\n{out}");
+        println!("Certbot Stderr:\n{err}");
+        println!("PROXY LOGS ON FAILURE:\n{}", lab.get_proxy_logs().await);
+        println!(
+            "UPSTREAM LOGS ON FAILURE:\n{}",
+            lab.get_proxy_upstream_logs().await
+        );
+        panic!("Certbot failed");
+    }
+}
+
+/// Seconds from now until the `notAfter` of the leaf certbot holds for
+/// `name`, read in the certbot container (it has `openssl` and GNU `date`).
+pub async fn certbot_seconds_left(lab: &Lab, name: &str) -> i64 {
+    let script = format!(
+        r#"
+        set -e
+        end=$(openssl x509 -in /tmp/certbot/config/live/{name}/cert.pem -noout -enddate | cut -d= -f2)
+        echo $(( $(date -d "$end" +%s) - $(date +%s) ))
+    "#
+    );
+    let (ok, out, err) = lab.exec_in_with_output(&lab.certbot, &script).await;
+    assert!(ok, "could not read the leaf for {name}: {err}");
+    out.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("not a number of seconds: {out}"))
+}
+
+/// The proxy's directory document, fetched from the acme.sh container (the
+/// one with `curl`).
+pub async fn directory(lab: &Lab) -> String {
+    let (ok, out, err) = lab
+        .exec_in_with_output(&lab.acme_sh, &format!("curl -fsSk {}", lab.proxy_url))
+        .await;
+    assert!(ok, "the directory did not answer: {err}");
+    out
 }
