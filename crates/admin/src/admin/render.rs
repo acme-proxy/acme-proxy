@@ -86,6 +86,9 @@ pub fn render_account_json(account: &Account, base_url: &str) -> Value {
         "pubkeyFingerprint".to_string(),
         Value::String(pubkey_fingerprint(&account.pubkey)),
     );
+    // Whether acme-proxy itself holds this account, to renew a listener's TLS
+    // certificate: always present, so a script can filter on it.
+    object.insert("listener".to_string(), Value::Bool(account.listener));
     // The credential the account registered under, which may since have been
     // deleted: a kid, not a promise that `GET /api/eab/{kid}` answers.
     if let Some(kid) = account.eab_kid {
@@ -614,6 +617,10 @@ mod tests {
         assert_eq!(json["lastSeenIp"], "203.0.113.7");
         assert_eq!(json["lastSeenPtr"], "host.example.com");
         assert!(json["lastSeenAt"].as_str().unwrap().contains('T'));
+        assert_eq!(
+            json["listener"], false,
+            "always present, false for a client's"
+        );
     }
 
     /// Absent, not `null`: a template asking `{% if account.createdIp %}` must

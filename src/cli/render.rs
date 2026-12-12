@@ -70,7 +70,11 @@ pub fn render_account_line(account: &Account, palette: Palette) -> String {
             account.last_seen_ip.as_ref(),
             account.last_seen_ptr.as_ref()
         ),
-        if account.contact.is_empty() {
+        // The listener's account has no contact by construction, so the
+        // column says whose it is instead of a bare dash.
+        if account.listener {
+            "(listener)".to_string()
+        } else if account.contact.is_empty() {
             "-".to_string()
         } else {
             account.contact.join(",")
@@ -97,6 +101,9 @@ pub fn render_account_detail_text(account: &Account, palette: Palette) -> String
         pubkey_fingerprint(&account.pubkey),
         rfc3339(account.created_at),
     );
+    if account.listener {
+        out.push_str("listener      this server's own listener certificate account\n");
+    }
     if !account.contact.is_empty() {
         out.push_str(&format!("contact       {}\n", account.contact.join(",")));
     }

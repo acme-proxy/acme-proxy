@@ -56,6 +56,7 @@ erDiagram
         blob eab_kid "no FK - see below"
         text created_ip
         text last_seen_ip
+        boolean listener "this server's own listener account"
     }
     orders {
         blob id PK

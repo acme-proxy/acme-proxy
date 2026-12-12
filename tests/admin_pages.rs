@@ -1392,6 +1392,69 @@ async fn a_hostile_reverse_name_is_escaped_on_both_account_surfaces() {
     }
 }
 
+/// The account a listener renews its own TLS certificate through is labelled in
+/// the listing and on its card, and the card's deactivate button says what
+/// deactivating it does; a client's account carries neither.
+#[tokio::test]
+async fn the_listeners_own_account_is_labelled() {
+    let (app, database, session) = test_admin_app_logged_in(admin_config()).await;
+    let (mut listener, _) = acme_proxy_store::account::Account::find_or_create(
+        "default",
+        &[9u8, 9, 9],
+        vec![],
+        &ClientContext::default(),
+        &database,
+    )
+    .await
+    .unwrap();
+    listener.mark_listener(&database).await.unwrap();
+    let (client, _) = acme_proxy_store::account::Account::find_or_create(
+        "default",
+        &[8u8, 8, 8],
+        vec![],
+        &ClientContext::default(),
+        &database,
+    )
+    .await
+    .unwrap();
+
+    let list = html_body(admin_page(&app, "/ui/accounts", Some(&session), false).await).await;
+    assert_eq!(
+        list.matches(r#"<span class="badge" title="#).count(),
+        1,
+        "{list}"
+    );
+
+    let card = html_body(
+        admin_page(
+            &app,
+            &format!("/ui/accounts/{}", listener.id),
+            Some(&session),
+            false,
+        )
+        .await,
+    )
+    .await;
+    assert!(card.contains("<dt>Held by</dt>"), "{card}");
+    assert!(
+        card.contains("This account renews this server's own TLS certificate"),
+        "{card}"
+    );
+
+    let card = html_body(
+        admin_page(
+            &app,
+            &format!("/ui/accounts/{}", client.id),
+            Some(&session),
+            false,
+        )
+        .await,
+    )
+    .await;
+    assert!(!card.contains("<dt>Held by</dt>"), "{card}");
+    assert!(card.contains("Deactivate this account?"), "{card}");
+}
+
 /// The other vector: a path segment, echoed into a `404` message by a document
 /// that has no template engine behind it.
 #[tokio::test]

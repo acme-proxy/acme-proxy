@@ -129,6 +129,26 @@ pub async fn run_account_command(
             }
         }
         AccountCommand::Deactivate { id } => {
+            // The listener's own account asks first: deactivating it is final,
+            // and the listener answers by registering a new account with a new
+            // key on its next pass. A client's account keeps the old, unprompted
+            // behaviour.
+            if let Some(account) = Account::find_any_by_id(&id, &database).await?
+                && account.listener
+                && !admin::confirm(
+                    &format!(
+                        "Account {id} renews this server's own listener certificate at \
+                         endpoint `{}`; deactivating it makes the listener register a new \
+                         account on its next pass. Deactivate it?",
+                        account.endpoint
+                    ),
+                    yes,
+                    reader,
+                )
+            {
+                println!("Cancelled.");
+                return Ok(());
+            }
             // Queued, not sent: the running server's worker delivers it. A
             // configuration that mounts no endpoint has nothing to notify
             // through, which is not a reason to refuse the deactivation.
@@ -257,6 +277,73 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(reloaded.contact, vec!["mailto:ops@example.com".to_string()]);
+    }
+
+    /// Deactivating the listener's own account asks first, and a declined
+    /// prompt leaves it valid; `--yes` deactivates it. Its line and detail say
+    /// whose it is.
+    #[tokio::test]
+    async fn deactivating_the_listener_account_asks_first() {
+        let database = Arc::new(Database::connect_in_memory().await.unwrap());
+        let config = Config::default();
+        let (mut account, _) = Account::find_or_create(
+            "default",
+            &[2, 7, 1],
+            vec![],
+            &ClientContext::default(),
+            &database,
+        )
+        .await
+        .unwrap();
+        account.mark_listener(&database).await.unwrap();
+        assert!(render::render_account_line(&account, Palette::plain()).contains("(listener)"));
+        assert!(
+            render::render_account_detail_text(&account, Palette::plain())
+                .contains("listener certificate")
+        );
+
+        let status = |database: Arc<Database>, id: String| async move {
+            Account::find_any_by_id(&id, &database)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        };
+        let deactivate = || AccountCommand::Deactivate {
+            id: account.id.to_string(),
+        };
+
+        let mut declined: &[u8] = b"n\n";
+        run_account_command(
+            deactivate(),
+            false,
+            Palette::plain(),
+            &mut declined,
+            &config,
+            database.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status(database.clone(), account.id.to_string()).await,
+            "valid"
+        );
+
+        let mut reader: &[u8] = &[];
+        run_account_command(
+            deactivate(),
+            true,
+            Palette::plain(),
+            &mut reader,
+            &config,
+            database.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status(database.clone(), account.id.to_string()).await,
+            "deactivated"
+        );
     }
 
     /// A successful mutation leaves one `cli`-attributed audit row carrying the

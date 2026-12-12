@@ -84,6 +84,10 @@ pub struct Account {
     pub last_seen_at: Option<i64>,
     pub last_seen_ip: Option<String>,
     pub last_seen_ptr: Option<String>,
+    /// Whether this is the account acme-proxy registered at one of its own
+    /// endpoints to renew a listener's TLS certificate, rather than a
+    /// client's. Set by the listener only ([`Account::mark_listener`]).
+    pub listener: bool,
 }
 
 /// How often `last_seen_*` is allowed to cost a write, in seconds.
@@ -153,7 +157,7 @@ macro_rules! columns {
     () => {
         "id, endpoint, pubkey, contact, status, created_at, eab_kid, \
          terms_of_service_agreed, created_ip, created_ptr, last_seen_at, \
-         last_seen_ip, last_seen_ptr"
+         last_seen_ip, last_seen_ptr, listener"
     };
 }
 
@@ -177,6 +181,7 @@ impl Account {
             last_seen_at: row.try_get("last_seen_at")?,
             last_seen_ip: row.try_get("last_seen_ip")?,
             last_seen_ptr: row.try_get("last_seen_ptr")?,
+            listener: row.try_get("listener")?,
         })
     }
 
@@ -330,6 +335,8 @@ impl Account {
             last_seen_at: Some(now),
             last_seen_ip: client.ip.clone(),
             last_seen_ptr: client.ptr.clone(),
+            // The column's default; only the listener marks one, after this.
+            listener: false,
         };
 
         // `contact` is a `Vec<String>`, so serialization is infallible.
@@ -537,8 +544,8 @@ impl Account {
     /// old accounts look like they accepted it.
     ///
     /// The value is **bound**, never written as the literal `1` SQLite would
-    /// also take: this is the schema's only boolean column, and PostgreSQL
-    /// refuses an integer against it.
+    /// also take: the column is boolean, and PostgreSQL refuses an integer
+    /// against it.
     pub async fn set_terms_agreed(&mut self, database: &Database) -> Result<(), sqlx::Error> {
         debug!(event = "db_account_terms_agreed_started", outcome = "progress", account_id = ?self.id);
         crate::sql::query("UPDATE accounts SET terms_of_service_agreed = ? WHERE id = ?;")
@@ -549,6 +556,26 @@ impl Account {
 
         self.terms_of_service_agreed = Some(true);
         info!(event = "db_account_terms_agreed", outcome = "success", account_id = ?self.id);
+        Ok(())
+    }
+
+    /// Marks this as the account a listener renews its TLS certificate
+    /// through. Idempotent, and a no-op write is skipped, so the listener can
+    /// call it on every pass — which is also how an account registered before
+    /// the column existed gets marked.
+    ///
+    /// Bound as a boolean for the reason [`Account::set_terms_agreed`] gives.
+    pub async fn mark_listener(&mut self, database: &Database) -> Result<(), sqlx::Error> {
+        if self.listener {
+            return Ok(());
+        }
+        crate::sql::query("UPDATE accounts SET listener = ? WHERE id = ?;")
+            .bind(true)
+            .bind(self.id)
+            .execute(database)
+            .await?;
+        self.listener = true;
+        info!(event = "db_account_listener_marked", outcome = "success", account_id = %self.id);
         Ok(())
     }
 
@@ -906,6 +933,7 @@ mod tests {
             last_seen_at: None,
             last_seen_ip: None,
             last_seen_ptr: None,
+            listener: false,
         };
 
         // Never seen: always worth a write.
