@@ -144,7 +144,8 @@ mid-reload still gets it.
 
 A backend whose section did not move is not rebuilt at all. That matters most
 with `key_source = "pkcs11"`: an ordinary reload does not log in to the token
-again.
+again. The PKCS#11 `pin_file` counts by its contents, so rotating the file in
+place and sending `SIGHUP` rebuilds the backend with the new PIN.
 
 Two edges:
 

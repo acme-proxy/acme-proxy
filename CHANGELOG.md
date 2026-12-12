@@ -42,6 +42,10 @@ migrated configuration before restarting.
   applied anyway. The next attempt waits for such a retraction to finish before
   it publishes, so the late retraction cannot delete the record that attempt
   publishes again.
+- **A PKCS#11 PIN rotated in its `pin_file` is picked up on `SIGHUP`.** A
+  signer was reused across a reload when its configuration read the same, so a
+  new PIN written to the same `signer.local_ca.pkcs11.pin_file` path reached
+  the server only on a restart. The file now counts by its contents.
 
 ## [0.7.0] — 2026-10-25
 
