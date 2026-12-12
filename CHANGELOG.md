@@ -32,6 +32,8 @@ migrated configuration before restarting.
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-12
+
 ### Changed
 
 - **ARI's `Retry-After` follows the window it is sent with** (#54): half the
@@ -62,6 +64,23 @@ migrated configuration before restarting.
 - **A requested `notAfter` less than an hour away is set aside** by the local
   CA (`local_ca_requested_validity_discarded`), rather than signing a
   certificate that expires before it can be installed.
+
+### Security
+
+- **lettre 0.11.26, for RUSTSEC-2026-0560 to -0565 and RUSTSEC-2026-0665 to
+  -0669**: SMTP command and header injection, STARTTLS reply injection, and
+  denial of service. lettre is the e-mail channel of `[notify]`. A lockfile
+  bump; nothing in the server changed.
+- **serde_json 1.0.157, for RUSTSEC-2026-0649, -0650 and -0659.** A lockfile
+  bump; nothing in the server changed.
+- **url 2.5.9, for RUSTSEC-2026-0592.** A lockfile bump; nothing in the server
+  changed.
+- **sqlx 0.9.1**, which bundles a SQLite past **RUSTSEC-2026-0459**
+  (libsqlite3-sys 0.40). A lockfile bump; nothing in the server changed.
+
+Only these packages moved, not the whole lockfile: the release line keeps
+rcgen 0.14.10, rustls 0.23.46 and prometheus-client 0.25.1, whose newer
+versions change behaviour.
 
 ## [0.7.0] — 2026-10-25
 
@@ -2993,7 +3012,8 @@ does *not* cover.
 - Admission control, request timeouts and body limits on the ACME routes.
 - Graceful shutdown on SIGTERM.
 
-[Unreleased]: https://github.com/acme-proxy/acme-proxy/compare/0.7.0...HEAD
+[Unreleased]: https://github.com/acme-proxy/acme-proxy/compare/0.7.1...HEAD
+[0.7.1]: https://github.com/acme-proxy/acme-proxy/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/acme-proxy/acme-proxy/compare/0.6.3...0.7.0
 [0.6.3]: https://github.com/acme-proxy/acme-proxy/compare/0.6.2...0.6.3
 [0.6.2]: https://github.com/acme-proxy/acme-proxy/compare/0.6.1...0.6.2
