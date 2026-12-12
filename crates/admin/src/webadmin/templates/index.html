@@ -18,9 +18,9 @@
       <div class="value">{{ stats.failedJobs }}</div>
       <div class="label">Failed jobs</div>
     </a>
-    <a class="stat{% if stats.expiringSoon > 0 %} warn{% endif %}" href="/ui/expiring?days={{ stats.expiryDays }}">
-      <div class="value">{{ stats.expiringSoon }}</div>
-      <div class="label">Certificates expiring within {{ stats.expiryDays }} days</div>
+    <a class="stat{% if stats.expiringSoon > 0 %} warn{% endif %}" href="/ui/expiring?days={{ stats.expiryDays }}&amp;superseded=hide">
+      <div class="value">{{ stats.expiringSoon }}{% if stats.expiringCapped %}+{% endif %}</div>
+      <div class="label">Certificates expiring within {{ stats.expiryDays }} days, not yet replaced</div>
     </a>
     {#- The count is the last day; the list it opens is every refusal, newest
         first, which puts that day at the top. -#}

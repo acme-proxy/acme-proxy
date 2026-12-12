@@ -239,7 +239,7 @@ it that needs a session bounces to `/ui/login`.
 
 | Page | What is on it |
 |---|---|
-| `/ui/` | What needs attention — failed jobs, certificates expiring within seven days, refusals in the last day, and any endpoint bypassing validation — each linking to its list; then totals for accounts, orders, EAB credentials and nonces, and the mounted endpoints |
+| `/ui/` | What needs attention — failed jobs, certificates expiring within seven days that nothing has replaced, refusals in the last day, and any endpoint bypassing validation — each linking to its list; then totals for accounts, orders, EAB credentials and nonces, and the mounted endpoints |
 | `/ui/accounts` | Every account, filterable by endpoint and EAB credential, listed with the address its key was last seen from; a detail page carries both recorded addresses, the contact editor, deactivate and delete |
 | `/ui/orders` | Every order, filterable by endpoint, status, account, identifier (exact or substring) and certificate serial; a detail page shows the authorizations and challenges, offers the issued chain for download, and revokes or deletes |
 | `/ui/eab` | Credentials, paged; minting (the secret is shown **once**); a detail page counts the accounts it registered, links to them, and revokes or deletes — keeping, deactivating or deleting those accounts |
@@ -459,6 +459,21 @@ what lapses soon, and has anything replaced it? They share the query, the
 ordering and the supersession rule with `[notify.expiry]` and with `order list
 --expiring-in`, so a page and a mail never disagree about what is about to
 expire.
+
+How pressing a row is depends on the certificate's own lifetime, read from
+its leaf: amber once it is in the renewal window
+[ARI](../features/renewal_info.md) suggests (its last third), red once that
+window has closed (its last quarter). A six-hour certificate is therefore not
+red the moment it is issued, and a ninety-day one turns amber with thirty
+days left. A certificate whose chain does not parse falls back to a week and
+a month. The time left is shown in days, or in hours or minutes under a day.
+Each row of the answer carries `urgency` (`calm`, `soon`, `urgent`),
+`remaining` (`12d`, `5h`, `40m`), `secondsRemaining`, `daysRemaining` and,
+where the leaf parses, `lifetimeSeconds`.
+
+The overview's tile counts only the certificates expiring within seven days
+that nothing has replaced yet, and opens the list with the replaced ones
+hidden. It looks at the 200 soonest; past that it shows `200+`.
 
 Neither has a mutating route, and the reason is not the audit trail's: renewal
 is the **client's** action, driven by its own ACME flow against a key this

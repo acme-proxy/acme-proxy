@@ -1568,7 +1568,43 @@ async fn the_overview_leads_with_what_needs_attention() {
         body.contains(r#"<a class="stat" href="/ui/jobs?status=failed">"#),
         "{body}"
     );
-    assert!(body.contains(r#"href="/ui/expiring?days=7""#), "{body}");
+    assert!(
+        body.contains(r#"href="/ui/expiring?days=7&amp;superseded=hide""#),
+        "{body}"
+    );
+}
+
+/// The tile counts what nobody has renewed: a certificate inside the week
+/// that a later one already covers needs nobody, and with short-lived
+/// certificates that is nearly every one.
+#[tokio::test]
+async fn the_overview_counts_only_expiring_certificates_nothing_replaced() {
+    use acme_proxy_store::account::Account;
+
+    let (app, database, session) = test_admin_app_logged_in(admin_config()).await;
+    let (account, _) = Account::find_or_create(
+        ENDPOINT,
+        b"tile-key",
+        vec![],
+        &ClientContext::default(),
+        &database,
+    )
+    .await
+    .unwrap();
+    const DAY: i64 = 24 * 60 * 60;
+    let now = now_unix();
+    expiring_row(&database, account.id, &["renewed.example"], now + 2 * DAY).await;
+    expiring_row(&database, account.id, &["renewed.example"], now + 90 * DAY).await;
+    expiring_row(&database, account.id, &["forgotten.example"], now + 3 * DAY).await;
+
+    let body = html_body(admin_page(&app, "/ui/", Some(&session), false).await).await;
+    assert!(
+        body.contains(
+            r#"<div class="value">1</div>
+      <div class="label">Certificates expiring within 7 days, not yet replaced</div>"#
+        ),
+        "{body}"
+    );
 }
 
 /// Every filtered list offers a way back to the unfiltered one, and a loading

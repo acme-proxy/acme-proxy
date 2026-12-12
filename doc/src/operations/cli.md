@@ -346,7 +346,9 @@ Read it without installing anything with `acme-proxy man | man -l -`.
   rows that have a successor and leave only the ones to act on. Under `--json`
   the envelope carries two more members, as `GET /api/expiring` does: `hidden`,
   the rows `--hide-superseded` dropped from this page, and `days`, the window
-  asked for.
+  asked for. The time left is in days, or hours or minutes under a day, and
+  is coloured as `/ui/expiring` colours it: relative to the certificate's own
+  lifetime (see the expiry list in [Web admin](webadmin.md)).
 - **`--status`, `--account-id`, `--identifier`, `--identifier-contains` and
   `--cert-serial` are refused with `--expiring-in`**, by name. The expiry
   listing is issued, unrevoked certificates by definition, has no account

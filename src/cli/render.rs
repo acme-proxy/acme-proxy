@@ -34,7 +34,7 @@ use acme_proxy_store::admin_session::AdminSession;
 use acme_proxy_store::admin_user::AdminUser;
 use acme_proxy_store::audit::AuditEntry;
 use acme_proxy_store::eab::Eab;
-use acme_proxy_store::expiring::ExpiringEntry;
+use acme_proxy_store::expiring::{ExpiringEntry, Urgency};
 use acme_proxy_store::job::Job;
 use acme_proxy_store::order::Order;
 use acme_proxy_store::upstream_order::UpstreamOrderRow;
@@ -244,14 +244,15 @@ pub fn render_order_line(order: &Order, palette: Palette) -> String {
     line
 }
 
-/// One line of `order list --expiring-in`: `order_id  endpoint  Nd  not_after
-/// identifiers`, plus a `replaced-by=` suffix where something has.
+/// One line of `order list --expiring-in`: `order_id  endpoint  left  not_after
+/// identifiers`, plus a `replaced-by=` suffix where something has. `left` is
+/// days, or hours or minutes under a day.
 ///
 /// Two things are painted, both semantic. The days-left column, because "act
 /// now" versus "soon" is the one thing an operator scans this listing for; and
 /// the supersession suffix, because its *presence* is the good news — which is
-/// also why the rows with no suffix are the ones left plain. The thresholds are
-/// the terminal's own and match `/ui/expiring`'s badges.
+/// also why the rows with no suffix are the ones left plain. The bands are
+/// [`ExpiringEntry::urgency`], the ones `/ui/expiring`'s badges use.
 #[must_use]
 pub fn render_expiring_line(entry: &ExpiringEntry, palette: Palette) -> String {
     let order = &entry.order;
@@ -262,11 +263,14 @@ pub fn render_expiring_line(entry: &ExpiringEntry, palette: Palette) -> String {
         .collect::<Vec<_>>()
         .join(",");
     // Padded first, then painted: a format width counts bytes.
-    let days = format!("{:>5}", format!("{}d", entry.days_remaining));
-    let days = match entry.days_remaining {
-        0..=7 => palette.bad(&days),
-        8..=30 => palette.warn(&days),
-        _ => days,
+    let days = format!(
+        "{:>5}",
+        acme_proxy_store::expiring::short_duration(entry.seconds_remaining)
+    );
+    let days = match entry.urgency() {
+        Urgency::Urgent => palette.bad(&days),
+        Urgency::Soon => palette.warn(&days),
+        Urgency::Calm => days,
     };
     let mut line = format!(
         "{}  {:<12}  {}  {}  {}",
@@ -1804,6 +1808,8 @@ mod tests {
             ExpiringEntry {
                 order,
                 days_remaining: days,
+                seconds_remaining: days * 24 * 60 * 60 + 60,
+                lifetime_seconds: None,
                 superseded_by: superseded,
             }
         };
@@ -1827,6 +1833,15 @@ mod tests {
             render_expiring_line(&entry(40, None), Palette::plain())
         );
 
+        // Under a day it counts hours; against a six-hour lifetime two hours
+        // left is amber, not the red a fixed week would paint it.
+        let mut short = entry(0, None);
+        short.seconds_remaining = 2 * 3600;
+        short.lifetime_seconds = Some(6 * 3600);
+        let line = render_expiring_line(&short, Palette::plain());
+        assert!(line.contains("     2h  "), "{line}");
+        assert!(render_expiring_line(&short, colour()).contains("\x1b[33m"));
+
         let replaced = entry(
             3,
             Some(SupersededBy {
@@ -1849,6 +1864,8 @@ mod tests {
         let entry = ExpiringEntry {
             order,
             days_remaining: 3,
+            seconds_remaining: 3 * 24 * 60 * 60 + 60,
+            lifetime_seconds: None,
             superseded_by: Some(SupersededBy {
                 order_id: "ord-2".to_string(),
                 cert_serial: "0a0b".to_string(),

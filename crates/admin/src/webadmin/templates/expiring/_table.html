@@ -36,13 +36,11 @@
             </td>
             <td class="small">{{ cert.notAfter }}</td>
             {#- Urgency by class, never an inline `style`: `style-src 'self'`
-                blocks the attribute. The thresholds are the page's own and
-                deliberately coarse -- a week is "act now", a month is "soon". -#}
+                blocks the attribute. `urgency` is relative to the
+                certificate's own lifetime (ARI's renewal window), so a
+                six-hour certificate is not red from the moment it is issued. -#}
             <td>
-              <span class="badge
-                {%- if cert.daysRemaining <= 7 %} urgent
-                {%- elif cert.daysRemaining <= 30 %} soon
-                {%- endif %}">{{ cert.daysRemaining }}d</span>
+              <span class="badge {{ cert.urgency }}">{{ cert.remaining }}</span>
             </td>
             <td><a href="/ui/accounts/{{ cert.accountId }}"><code>{{ cert.accountId }}</code></a></td>
             {#- Absent is the answer an operator is scanning for, so it renders

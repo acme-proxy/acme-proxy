@@ -395,6 +395,24 @@ pub fn render_expiring_json(entry: &ExpiringEntry) -> Value {
         "daysRemaining".to_string(),
         Value::from(entry.days_remaining),
     );
+    object.insert(
+        "secondsRemaining".to_string(),
+        Value::from(entry.seconds_remaining),
+    );
+    // `12d`, `5h`, `40m`: a short-lived certificate is "0 days" all its life.
+    object.insert(
+        "remaining".to_string(),
+        Value::String(acme_proxy_store::expiring::short_duration(
+            entry.seconds_remaining,
+        )),
+    );
+    object.insert(
+        "urgency".to_string(),
+        Value::String(entry.urgency().as_str().to_string()),
+    );
+    if let Some(lifetime) = entry.lifetime_seconds {
+        object.insert("lifetimeSeconds".to_string(), Value::from(lifetime));
+    }
     if let Some(superseded) = &entry.superseded_by {
         object.insert(
             "supersededBy".to_string(),

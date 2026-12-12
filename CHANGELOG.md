@@ -151,6 +151,14 @@ migrated configuration before restarting.
   zone) and `listeners`, the listeners whose certificate the endpoint issues.
   Read from the configuration, never from an upstream, and never a
   credential. `endpoint list` prints `signer=<backend>` on each line.
+- **Expiry urgency follows each certificate's lifetime.** `/ui/expiring` and
+  `order list --expiring-in` colour a row amber inside ARI's renewal window
+  (the last third of its lifetime) and red past it (the last quarter), instead
+  of at a fixed week and month, and show hours or minutes under a day.
+  `/api/expiring` rows gain `urgency`, `remaining`, `secondsRemaining` and
+  `lifetimeSeconds`.
+- **The overview's expiry tile counts only what nothing has replaced**, and
+  opens the list with replaced certificates hidden.
 - **The account a listener renews its own TLS certificate through is labelled**
   as this server's: `(listener)` in `acme-proxy account list` and a line in
   `account show`, a badge in the web admin's listing and card, and
