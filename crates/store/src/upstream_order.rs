@@ -552,6 +552,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(mapping.client(), client);
+        // The joined listing row hands back the same context.
+        let row = UpstreamOrder::find_row_by_order_id(order.id.to_string().as_str(), &database)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.client(), client);
 
         // Setting it for an order with no mapping row is a no-op, not an error:
         // `signer_issue` calls this straight after the backend answered, and a

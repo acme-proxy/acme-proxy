@@ -881,6 +881,31 @@ mod tests {
         assert!(error.contains("type = \"ipam\""), "{error}");
     }
 
+    /// The mirror case: a connection-only type asked to decide once the names
+    /// are known.
+    #[test]
+    fn an_identifiers_stage_on_a_connection_only_type_is_refused_by_name() {
+        let cfg = simple(
+            &["r"],
+            &[("r", rule_of("crl", "allow"))],
+            &[(
+                "crl",
+                CheckConfig {
+                    r#type: "path".to_string(),
+                    allow: vec!["/crl".to_string()],
+                    stages: vec!["identifiers".to_string()],
+                    ..CheckConfig::default()
+                },
+            )],
+        );
+        let error = error_of(&cfg);
+        assert!(error.contains("filter.check.crl.stages"), "{error}");
+        assert!(
+            error.contains("decides from the connection alone"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn an_unknown_stage_is_refused_by_name() {
         let cfg = simple(
