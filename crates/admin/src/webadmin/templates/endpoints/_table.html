@@ -17,7 +17,9 @@
       {% for endpoint in endpoints %}
         <tr>
           <td><code>{{ endpoint.name }}</code></td>
-          <td class="wrap-anywhere"><code>{{ endpoint.directory }}</code></td>
+          {#- Breakable only after a `/`, so a narrow column wraps the URL at its
+              path segments rather than mid-word. -#}
+          <td><code>{% for part in endpoint.directory | split("/") %}{{ part }}{% if not loop.last %}/<wbr>{% endif %}{% endfor %}</code></td>
           {%- set signer = endpoint.signer %}
           <td class="wrap-anywhere">
             <code>{{ signer.backend }}</code>
