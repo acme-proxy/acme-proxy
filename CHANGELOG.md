@@ -55,6 +55,13 @@ migrated configuration before restarting.
   signer was reused across a reload when its configuration read the same, so a
   new PIN written to the same `signer.local_ca.pkcs11.pin_file` path reached
   the server only on a restart. The file now counts by its contents.
+- **A local CA's leaf ends no later than the CA certificate** itself
+  (`local_ca_leaf_capped_at_ca_expiry`), and an expired CA refuses to issue
+  (`local_ca_expired`), instead of signing leaves no verifier accepts past
+  the CA's end.
+- **A requested `notAfter` less than an hour away is set aside** by the local
+  CA (`local_ca_requested_validity_discarded`), rather than signing a
+  certificate that expires before it can be installed.
 
 ## [0.7.0] — 2026-10-25
 
