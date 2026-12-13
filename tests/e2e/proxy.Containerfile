@@ -15,7 +15,7 @@
 # the tools sit below the binary, so the inner loop rebuilds only the COPY.
 # Keep the base digest, packages, user and directories in step with the root
 # Containerfile's runtime stage.
-FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates openssl bind9-dnsutils \
     && rm -rf /var/lib/apt/lists/*
