@@ -32,6 +32,8 @@ migrated configuration before restarting.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-13
+
 ### Breaking
 
 - **Templates render on MiniJinja 3**, which changes a few filters and
@@ -299,6 +301,12 @@ migrated configuration before restarting.
 - **A TSIG key or DNS provider token rotated in its `*_file` is picked up on
   `SIGHUP`**, as a PKCS#11 `pin_file` is since 0.7.1: every `*_file` a signer
   reads counts by its contents.
+
+### Packaging
+
+- **The image's `debian:trixie-slim` base is refreshed** to the 2026-11-23 build
+  (`sha256:8aa5a7bf…`), picking up a month of Debian security updates over the
+  2026-10-20 one 0.7.0 and 0.7.1 were built on.
 
 ## [0.7.1] — 2026-12-12
 
@@ -3280,7 +3288,8 @@ does *not* cover.
 - Admission control, request timeouts and body limits on the ACME routes.
 - Graceful shutdown on SIGTERM.
 
-[Unreleased]: https://github.com/acme-proxy/acme-proxy/compare/0.7.1...HEAD
+[Unreleased]: https://github.com/acme-proxy/acme-proxy/compare/0.8.0...HEAD
+[0.8.0]: https://github.com/acme-proxy/acme-proxy/compare/0.7.1...0.8.0
 [0.7.1]: https://github.com/acme-proxy/acme-proxy/compare/0.7.0...0.7.1
 [0.7.0]: https://github.com/acme-proxy/acme-proxy/compare/0.6.3...0.7.0
 [0.6.3]: https://github.com/acme-proxy/acme-proxy/compare/0.6.2...0.6.3
