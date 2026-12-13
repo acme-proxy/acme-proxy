@@ -25,9 +25,7 @@ struct Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = Command::new(container_runtime())
-            .args(["network", "rm", "-f", &self.network])
-            .status();
+        crate::common::remove_network(&self.network);
         for volume in &self.volumes {
             let _ = Command::new(container_runtime())
                 .args(["volume", "rm", "-f", volume])
