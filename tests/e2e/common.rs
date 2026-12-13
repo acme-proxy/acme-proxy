@@ -248,8 +248,11 @@ impl Lab {
         let scheme = if tls_enabled { "https" } else { "http" };
         let proxy_url = format!("{}://{}:3000", scheme, proxy_host);
 
+        // Not `server_startup`: that is logged before the worker applies the
+        // migrations, and `eab`, which runs the CLI first, was refused by an
+        // unmigrated database under a loaded runner. See `READY`.
         let mut proxy_image = GenericImage::new("acme-proxy-e2e", "latest")
-            .with_wait_for(WaitFor::message_on_stdout("server_startup"))
+            .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_network(&network)
             .with_container_name(&proxy_host)
             .with_env_var("ACME_PROXY_SERVER__BIND_ADDRESS", "[::]:3000")
@@ -298,7 +301,7 @@ impl Lab {
             let upstream_host = format!("proxy-upstream-{}", uuid);
             let upstream_base_url = format!("http://{}:3000", upstream_host);
             let mut upstream_image = GenericImage::new("acme-proxy-e2e", "latest")
-                .with_wait_for(WaitFor::message_on_stdout("server_startup"))
+                .with_wait_for(WaitFor::message_on_stdout(READY))
                 .with_network(&network)
                 .with_container_name(&upstream_host)
                 .with_env_var("ACME_PROXY_SERVER__BIND_ADDRESS", "[::]:3000")
@@ -640,6 +643,13 @@ pub fn file_mode(data: &[u8]) -> u32 {
         0o644
     }
 }
+
+/// The log line a lab proxy is ready after: logged once the schema is applied,
+/// the endpoints are built and the ACME socket is about to accept, so a
+/// scenario's first `acme-proxy` CLI call never meets an unmigrated database.
+/// Only a process holding the `acme` role logs it — `roles.rs`, whose worker
+/// holds none, waits on `server_startup` instead.
+pub const READY: &str = "server_listening";
 
 /// The lab's one TSIG secret, in standard base64: the key `tsig-key.` BIND
 /// accepts updates under (`bind/named.conf`, which must spell the same value).

@@ -81,5 +81,8 @@ known gaps — is in `tests/e2e/README.md`. The traps:
   which is an allowlist.
 - A lego scenario needs `server.tls.enabled` plus `--tls-skip-verify`, and
   `lego run` takes its flags after the subcommand.
-- Event names the lab greps for are grep-before-renaming, and `server_startup`
-  on stdout is the container readiness gate.
+- Event names the lab greps for are grep-before-renaming. `server_listening`
+  on stdout (`common::READY`) is the container readiness gate: `server_startup`
+  comes before the migrations, so a CLI call gated on it can meet an
+  unmigrated database. `roles.rs`'s worker logs no `server_listening` and
+  waits on `server_startup`.

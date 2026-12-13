@@ -5,15 +5,16 @@ use crate::common::Lab;
 async fn test_eab_register() {
     let lab = Lab::new(vec![("ACME_PROXY_EAB__ENABLED", "true")]).await;
 
-    let (_success, stdout, _stderr) = lab
+    let (success, stdout, stderr) = lab
         .exec_in_with_output(&lab.proxy, "acme-proxy eab create --label e2e-lab --json")
         .await;
+    assert!(success, "eab create failed:\n{stderr}");
 
     // Find the JSON part in stdout
     let json_str = stdout
         .lines()
         .find(|l| l.starts_with('{'))
-        .expect("Failed to find JSON output");
+        .unwrap_or_else(|| panic!("no JSON in eab create's output:\n{stdout}\n{stderr}"));
     let eab_json: serde_json::Value =
         serde_json::from_str(json_str).expect("Failed to parse EAB JSON");
 

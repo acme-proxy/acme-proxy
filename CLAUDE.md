@@ -130,7 +130,7 @@ A handler carrying `#[instrument]` reports far lower coverage than it has; check
 - **Handlers reject input with `Problem`** (`crates/core/src/error.rs`), an RFC 8555 `application/problem+json` document. The extractor has already checked media type, `crit`, `url` and nonce; do not repeat them. A dynamic status or header means returning `Result<Response, Problem>`.
 - **Errors derive `thiserror`, `anyhow` is used without `.context()`, and only startup may panic** ([ADR 0010](doc/src/dev/adr/0010-error-types.md)).
 - **Logging follows nine rules enforced by `tests/logging_convention.rs`** — `event` first as a bare literal from a closed subsystem list, `outcome` second, one name at one level, units on numeric fields. Read the test's header before adding a call site. `doc/src/operations/monitoring.md` is the operator catalogue; an event it names must still be emitted.
-- **Grep `tests/e2e/` before renaming an event**; `server_startup` on stdout is the e2e readiness gate, so renaming it fails the lab as a start timeout.
+- **Grep `tests/e2e/` before renaming an event**; `server_listening` on stdout is the e2e readiness gate (`server_startup` for `roles.rs`, whose worker logs no `server_listening`), so renaming either fails the lab as a start timeout.
 - **One `State<AppState>`** per handler — two `State<Arc<…>>` extractors trip axum's inference.
 - **No `#[instrument]` in `crates/admin/src/webadmin/` or the job runner (`crates/jobs/src/jobs/runner.rs`)** — the attribute moves a body into a generated block that reports almost no coverage.
 - **Dependencies:** `ring` is the only crypto backend, nothing installs process-global state, and a crate already in the graph is preferred to a new one ([ADR 0009](doc/src/dev/adr/0009-dependency-policy.md)).

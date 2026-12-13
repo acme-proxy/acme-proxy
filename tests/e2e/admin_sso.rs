@@ -256,7 +256,7 @@ impl SsoLab {
                 server_key.into_bytes(),
             );
         let proxy = GenericImage::new("acme-proxy-e2e", "latest")
-            .with_wait_for(WaitFor::message_on_stdout("server_startup"))
+            .with_wait_for(WaitFor::message_on_stdout(crate::common::READY))
             .with_network(&network)
             .with_container_name(&proxy_host)
             .with_env_var("ACME_PROXY_CONFIG", "/tmp/config.toml")
@@ -305,7 +305,8 @@ impl SsoLab {
             set -e
             J=/tmp/jar-$$; rm -f "$J"
             P=https://{proxy}:3001
-            AUTH=$(curl -sk -c "$J" -b "$J" -o /dev/null -w '%{{redirect_url}}' "$P/ui/login/oidc/dex")
+            AUTH=$(curl -sk -c "$J" -b "$J" -o /tmp/start-$$ -w '%{{redirect_url}}' "$P/ui/login/oidc/dex")
+            [ -n "$AUTH" ] || {{ echo "no redirect from /ui/login/oidc/dex:"; cat /tmp/start-$$; exit 1; }}
             PAGE=$(curl -sk -c "$J" -b "$J" -L "$AUTH")
             ACTION=$(printf '%s\n' "$PAGE" | sed -n 's/.*<form method="post" action="\([^"]*\)".*/\1/p' | head -1 | sed 's/&amp;/\&/g')
             [ -n "$ACTION" ] || {{ echo "no login form at $AUTH"; printf '%s' "$PAGE"; exit 1; }}
@@ -318,8 +319,22 @@ impl SsoLab {
             dex = self.dex_host,
         );
         let (ok, output) = self.exec(&self.browser, &script).await;
-        assert!(ok, "the browser's script failed: {output}");
+        if !ok {
+            let logs = self.exec_logs().await;
+            panic!("the browser's script failed: {output}\n--- proxy log ---\n{logs}");
+        }
         output
+    }
+
+    /// The proxy container's log, for a failure message.
+    async fn exec_logs(&self) -> String {
+        let output = Command::new(container_runtime())
+            .args(["logs", self.proxy.id()])
+            .output()
+            .await
+            .expect("Failed to read the proxy's log");
+        String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr)
     }
 
     /// `POST /api/session` into an LDAP realm, answering the status and body.
