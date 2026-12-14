@@ -512,6 +512,20 @@ jobs:
       # `cargo nextest run e2e` silently matches nothing and exits 0.
       - name: Run the lab
         run: cargo nextest run --locked -E 'binary(e2e)' --run-ignored all
+      # Every scenario removes its own network (`common::remove_network`). One
+      # left behind is a teardown bug, and on Docker a quiet one: it costs a
+      # subnet from the default pools, which hold about thirty, so the run
+      # fails thirty scenarios later as "all predefined address pools have
+      # been fully subnetted". Fail here instead, naming what leaked.
+      - name: Check no lab network leaked
+        if: always()
+        run: |
+          leaked=$(docker network ls --format '{{.Name}}' --filter name=e2e-)
+          if [ -n "$leaked" ]; then
+            echo "::error::lab networks left behind:"
+            echo "$leaked"
+            exit 1
+          fi
 
   # Publishes `edge` once every job above has passed on a push to `main`, by
   # calling the release workflow, which owns the build, the index and the

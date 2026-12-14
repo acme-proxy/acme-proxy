@@ -81,6 +81,10 @@ known gaps — is in `tests/e2e/README.md`. The traps:
   which is an allowlist.
 - A lego scenario needs `server.tls.enabled` plus `--tls-skip-verify`, and
   `lego run` takes its flags after the subcommand.
+- **Tear a lab's network down with `common::remove_network`**, never a bare
+  `network rm` in a `Drop` body: the body runs before the containers (the
+  fields) drop, and Docker refuses a network with endpoints. Each leak costs
+  one of Docker's ~30 default subnets; CI's `e2e` job fails on any left.
 - Event names the lab greps for are grep-before-renaming. `server_listening`
   on stdout (`common::READY`) is the container readiness gate: `server_startup`
   comes before the migrations, so a CLI call gated on it can meet an

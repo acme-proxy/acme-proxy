@@ -53,13 +53,18 @@ async fn test_eab_register() {
         no_eab_out
     );
 
+    // `--opt=value`, not `--opt value`: the kid and the key are random
+    // base64url, which starts with `-` about one run in thirty-two, and
+    // certbot's argparse then reads it as an option ("--eab-hmac-key:
+    // expected one argument"). acme.sh below takes the next word whatever it
+    // is, and does not accept the `=` form.
     let certbot_eab_script = format!(
         r#"
         set -e
         certbot register \
             --server {0} \
             --config-dir /tmp/certbot/config --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs \
-            --eab-kid '{1}' --eab-hmac-key '{2}' \
+            --eab-kid='{1}' --eab-hmac-key='{2}' \
             --agree-tos --register-unsafely-without-email --non-interactive
     "#,
         lab.proxy_url, kid, hmac

@@ -64,7 +64,9 @@ cross-process `flock` so nextest's one-process-per-test model doesn't race
 the same `podman build`/`docker build` from multiple tests at once; every
 later test in the same run reuses those images. Each test then gets its own
 dedicated network and set of containers (`Lab::new` in `common.rs`), torn
-down when the test's `Lab` is dropped.
+down when the test's `Lab` is dropped: containers first, then the network
+(`common::remove_network` — Docker refuses to remove a network that still has
+containers, and a `Drop` body runs before the struct's fields are dropped).
 
 Because `ensure_images_built`'s skip guard is keyed on `NEXTEST_RUN_ID` (a
 fresh id every run — see its comment), the ten `build` commands are reissued

@@ -35,9 +35,7 @@ struct SsoLab {
 
 impl Drop for SsoLab {
     fn drop(&mut self) {
-        let _ = std::process::Command::new(container_runtime())
-            .args(["network", "rm", "-f", &self.network])
-            .status();
+        crate::common::remove_network(&self.network);
     }
 }
 

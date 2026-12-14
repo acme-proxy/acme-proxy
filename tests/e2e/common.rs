@@ -622,10 +622,39 @@ impl Lab {
 
 impl Drop for Lab {
     fn drop(&mut self) {
-        let _ = Command::new(container_runtime())
-            .args(["network", "rm", "-f", &self.network])
-            .status();
+        remove_network(&self.network);
     }
+}
+
+/// Tears a lab's network down: every container still attached to it first,
+/// then the network itself. Errors are ignored; this runs from `Drop`.
+///
+/// The containers go first because a `Drop` body runs **before** the struct's
+/// fields are dropped, so a lab's `ContainerAsync`s are still running when
+/// its `drop` asks for the network. Podman's `network rm -f` removes them
+/// anyway; Docker's refuses a network with endpoints. That refusal leaked
+/// one bridge network per scenario on CI, until Docker's default address
+/// pools (about thirty networks) ran out and every later `network create`
+/// failed. testcontainers then finds those containers already gone, which it
+/// only logs.
+pub fn remove_network(network: &str) {
+    let filter = format!("network={network}");
+    if let Ok(output) = Command::new(container_runtime())
+        .args(["ps", "-aq", "--filter", &filter])
+        .output()
+    {
+        let ids = String::from_utf8_lossy(&output.stdout);
+        let ids: Vec<&str> = ids.split_whitespace().collect();
+        if !ids.is_empty() {
+            let _ = Command::new(container_runtime())
+                .args(["rm", "-f", "-v"])
+                .args(&ids)
+                .output();
+        }
+    }
+    let _ = Command::new(container_runtime())
+        .args(["network", "rm", network])
+        .output();
 }
 
 /// The mode a file copied into the proxy container gets: `0755` for a script
